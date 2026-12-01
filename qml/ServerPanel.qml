@@ -63,7 +63,8 @@ Item {
     { value: "lan", label: "LAN ready", icon: "\uf1e0" },
     { value: "docker", label: "Docker", icon: "\uf308" }
   ]
-  readonly property bool searchMode: searchField.activeFocus
+  readonly property TextField searchField: searchLoader.item as TextField
+  readonly property bool searchMode: !!searchField && searchField.activeFocus
   property int selectedIndex: 0
   property int selectedActionIndex: 0
   property bool showActionHint: false
@@ -426,7 +427,7 @@ Item {
     if (showDiagnostics || showFirewallRules) return
     pendingVimPrefix = ""
     projectStopSelected = false
-    Qt.callLater(function() { searchField.forceActiveFocus() })
+    Qt.callLater(function() { if (searchField) searchField.forceActiveFocus() })
   }
 
   function focusNavigation() {
@@ -439,7 +440,6 @@ Item {
 
   function clearSearch() {
     query = ""
-    searchField.text = ""
     focusNavigation()
   }
 
@@ -624,7 +624,7 @@ Item {
       let stopped = selectedServer()
       if (stopped) requestStop(stopped, stopped.serverId === forceStopServerId && stopped.source !== "docker")
       event.accepted = true
-    } else if (control && event.key === Qt.Key_C && searchField.selectedText.length === 0) {
+    } else if (control && event.key === Qt.Key_C && searchField && !searchField.selectedText) {
       let copied = selectedServer()
       let shareOverLan = (event.modifiers & Qt.ShiftModifier) !== 0
       if (actionEnabled(shareOverLan ? Actions.ACTIONS.copyLan : Actions.ACTIONS.copyLocal, copied)) {
@@ -733,24 +733,25 @@ Item {
       Layout.fillWidth: true
       spacing: Style.space(6)
 
-      TextField {
-        id: searchField
+      Loader {
+        id: searchLoader
         Layout.fillWidth: true
-        placeholderText: "Search projects, branches or ports…"
-        foreground: root.foreground
-        text: root.query
-        onTextChanged: {
-          if (root.query !== text) root.query = text
+        active: root.panelActive
+        sourceComponent: TextField {
+          placeholderText: "Search projects, branches or ports…"
+          foreground: root.foreground
+          text: root.query
+          onTextEdited: root.query = text
+          onPressed: root.beginSearch()
+          Keys.onPressed: function(event) { root.handleSearchKey(event) }
         }
-        onPressed: root.beginSearch()
-        Keys.onPressed: function(event) { root.handleSearchKey(event) }
       }
 
       PortFilter {
         id: portFilterDropdown
         objectName: "portFilter"
         Layout.preferredWidth: Style.space(140)
-        Layout.preferredHeight: searchField.implicitHeight
+        Layout.preferredHeight: searchLoader.implicitHeight
         options: root.portFilterOptions
         value: root.portFilter
         foreground: root.foreground

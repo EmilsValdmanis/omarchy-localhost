@@ -28,6 +28,7 @@ ShellRoot {
       property var panel
       property var servers
       property var list
+      property QtObject previousEditor
       property int failuresBefore: 0
       property int executed: 0
       property int originalFontSize: 12
@@ -872,6 +873,34 @@ ShellRoot {
         mouseClick(qr, qr.width / 2, qr.height / 2)
         equal(requests.length, 1)
         equal(requests[0], "server-0")
+      }
+
+      function test_search_editor_lifetime() {
+        var subject = createTemporaryObject(panelComponent, tests, { panelActive: false })
+        function writableEditors(item) {
+          var count = ((item instanceof TextInput || item instanceof TextEdit) && !item.readOnly) ? 1 : 0
+          for (var child of item.children) count += writableEditors(child)
+          return count
+        }
+        equal(writableEditors(subject), 0)
+        subject.panelActive = true
+        equal(writableEditors(subject), 1)
+        subject.beginSearch()
+        tryCompare(subject, "searchMode", true)
+        keyClick(Qt.Key_X)
+        equal(subject.query, "x")
+        // A QObject property clears when Qt destroys the previous field.
+        previousEditor = subject.searchField
+        subject.beginSearch()
+        subject.panelActive = false
+        tryCompare(tests, "previousEditor", null)
+        equal(writableEditors(subject), 0)
+        equal(subject.searchMode, false)
+        subject.panelActive = true
+        equal(writableEditors(subject), 1)
+        equal(subject.searchField.text, "x")
+        subject.clearSearch()
+        equal(subject.searchField.text, "")
       }
 
       function test_port_filter_toggle_outside_click_and_keyboard() {
