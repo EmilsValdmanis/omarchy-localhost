@@ -19,6 +19,10 @@ Localhost runs on Omarchy 4 / Quattro with the Quickshell bar.
 omarchy plugin add https://github.com/EmilsValdmanis/omarchy-localhost.git --enable
 ```
 
+This is the standard Marketplace install command. The optional `--enable` flag
+turns on the widget during installation. To enable it later, run
+`omarchy plugin enable emils.localhost`. No additional setup is required.
+
 Start your dev server as usual, then click the Localhost icon on the right side
 of the bar. The icon appears when a server is detected. To keep it visible
 between projects, enable **Show when no servers are running** in the plugin settings.
