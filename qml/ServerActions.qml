@@ -37,7 +37,7 @@ RowLayout {
   }
 
   Repeater {
-    model: Actions.primary
+    model: root.server?.siteLink ? Actions.siteActions : Actions.primary
     ToolbarAction {
       required property var modelData
       actionIndex: modelData.action
@@ -56,7 +56,7 @@ RowLayout {
   Item { Layout.fillWidth: true }
 
   Repeater {
-    model: Actions.secondary
+    model: root.server?.siteLink ? (root.server.containerId && !root.server.memoryOnly ? Actions.backendActions : []) : Actions.secondary
     ToolbarAction {
       required property var modelData
       actionIndex: modelData.action

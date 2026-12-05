@@ -9,15 +9,22 @@ function entriesFor(servers, groups, grouped, collapsed) {
       var group = groups[projectRoot]
       entries.push({
         entryId: "project:" + projectRoot, projectRoot: projectRoot,
-        projectHeader: true, name: group.name, branch: group.branch, count: group.count,
+        projectHeader: true, siteLink: false, lastSite: false,
+        name: group.name, branch: group.branch, count: group.count,
         collapsed: folded, serverIndex: -1, serverId: ""
       })
     }
-    if (!folded) entries.push({
-      entryId: "server:" + server.serverId, projectRoot: projectRoot,
-      projectHeader: false, name: "", branch: "", count: 0, collapsed: false,
-      serverIndex: index, serverId: server.serverId
-    })
+    if (!folded) {
+      var siteLink = server.siteLink === true
+      var next = servers[index + 1]
+      entries.push({
+        entryId: "server:" + server.serverId, projectRoot: projectRoot,
+        projectHeader: false, siteLink: siteLink,
+        lastSite: siteLink && (!next || next.siteLink !== true || next.projectRoot !== projectRoot),
+        name: "", branch: "", count: 0, collapsed: false,
+        serverIndex: index, serverId: server.serverId
+      })
+    }
     previousRoot = projectRoot
   }
   return entries
@@ -25,7 +32,8 @@ function entriesFor(servers, groups, grouped, collapsed) {
 
 function entriesEqual(left, right) {
   return left.entryId === right.entryId && left.projectRoot === right.projectRoot
-    && left.projectHeader === right.projectHeader && left.name === right.name
+    && left.projectHeader === right.projectHeader && left.siteLink === right.siteLink
+    && left.lastSite === right.lastSite && left.name === right.name
     && left.branch === right.branch && left.count === right.count && left.collapsed === right.collapsed
     && left.serverIndex === right.serverIndex && left.serverId === right.serverId
 }

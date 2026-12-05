@@ -612,6 +612,46 @@ class DockerDiscoveryTests(unittest.TestCase):
         self.assertIn(b"timed out", result.stderr)
 
 
+class CaddyDiscoveryTests(unittest.TestCase):
+    def test_reads_caddyfile_sites_and_ignores_other_containers(self):
+        proxy_id = "a" * 64
+        worker_id = "b" * 64
+        flaky_id = "c" * 64
+        inventory = b"\n".join(
+            json.dumps([*row, "/container", {}]).encode()
+            for row in [
+                [proxy_id, "/entrypoint.sh", ["caddy", "run", "--adapter=caddyfile", "-c", "/etc/Caddyfile"]],
+                [worker_id, "bundle", ["exec", "rails", "server"]],
+                [flaky_id, "/sbin/docker-init", ["--", "caddy", "run", "-c", "/etc/caddy/Caddyfile"]],
+            ]
+        )
+        adapted = json.dumps({"apps": {"http": {"servers": {
+            "http": {"listen": [":80"], "routes": [{"match": [
+                {"host": ["WWW.localhost", "cms.localhost", "*.localhost", "public.example", "<img>.localhost"]},
+            ]}]},
+            "tls": {"listen": ["[::]:8443"], "routes": [{"match": [{"host": ["secure.localhost"]}]}]},
+        }}}}).encode()
+        with mock.patch.object(helper, "bounded_output", side_effect=[
+            (0, inventory, b"", False),
+            (0, adapted, b"", False),
+            (1, b"", b"starting", False),
+        ]) as docker:
+            result = helper.discover_sites([proxy_id[:12], worker_id[:12], flaky_id[:12]])
+        self.assertEqual(result, {
+            proxy_id[:12]: {80: ["cms.localhost", "www.localhost"], 8443: ["secure.localhost"]},
+            worker_id[:12]: {},
+        })
+        self.assertEqual(docker.call_count, 3)
+        command = docker.call_args_list[1].args[0]
+        self.assertEqual(command[:5], ["docker", "exec", proxy_id, "/bin/sh", "-c"])
+        self.assertEqual(command[-1], "/etc/Caddyfile")
+
+    def test_caddy_adapt_script_parses_and_scans_non_pid1_processes(self):
+        checked = subprocess.run(["/bin/sh", "-n", "-c", helper.proxy_sites.CADDY_ADAPT_SCRIPT], capture_output=True, text=True)
+        self.assertEqual(checked.returncode, 0, checked.stderr)
+        self.assertIn("/proc/[0-9]*", helper.proxy_sites.CADDY_ADAPT_SCRIPT)
+
+
 class DockerActionTests(unittest.TestCase):
     def test_rejects_invalid_container_id_before_running_docker(self):
         with mock.patch.object(helper, "run_command") as run:

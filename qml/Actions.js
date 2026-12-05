@@ -16,6 +16,11 @@ var secondary = [
   { action: ACTIONS.stop, icon: "\uf04d", tip: "Stop server" }
 ]
 var visibleOrder = primary.concat(secondary).map(function(entry) { return entry.action })
+var siteActions = primary.slice(0, 2)
+var siteActionOrder = siteActions.map(function(entry) { return entry.action })
+
+var backendActions = secondary.filter(function(entry) { return entry.action === ACTIONS.restart || entry.action === ACTIONS.stop })
+var backendOrder = siteActionOrder.concat([ACTIONS.restart, ACTIONS.stop])
 
 function actionUrl(server, shareOverLan) {
   if (!server) return ""
@@ -23,6 +28,7 @@ function actionUrl(server, shareOverLan) {
 }
 
 function projectStopTargets(servers, projectRoot) {
+  servers = Servers.targets(servers, true)
   var targets = []
   var seen = Object.create(null)
   if (!projectRoot) return targets
@@ -45,6 +51,8 @@ function projectStopHint(group) {
 }
 
 function actionEnabled(index, server, busy) {
+  if (server?.siteLink && !server.memoryOnly && server.containerId && (index === ACTIONS.restart || index === ACTIONS.stop)) return !busy
+  if (server && server.siteLink) return siteActionOrder.indexOf(index) !== -1 && !!server.localUrl
   return !!server && (!busy || (index !== ACTIONS.restart && index !== ACTIONS.stop))
     && ((index !== ACTIONS.copyLan && index !== ACTIONS.qr) || actionUrl(server, true) !== "")
     && ((index !== ACTIONS.open && index !== ACTIONS.copyLocal) || !!server.localUrl)

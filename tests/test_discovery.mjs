@@ -301,6 +301,7 @@ test("discovers published Docker Compose HTTP ports", () => {
     id: "docker:ed3fec6359f3:8000",
     source: "docker",
     containerId: "ed3fec6359f3",
+    containerPort: 8080,
     dependencyStates: "app unknown",
     displayName: "api / app",
     projectRoot: "/work/betterat/apps/api",
@@ -321,6 +322,26 @@ test("discovers published Docker Compose HTTP ports", () => {
   }])
 })
 
+test("Caddy sites inherit the matching published port and get separate hostname probes", () => {
+  const raw = JSON.stringify(["abcdef123456", "proxy", "custom-proxy",
+    "127.0.0.1:8080->80/tcp, 0.0.0.0:8443->443/tcp, 192.0.2.1:8081->80/tcp", "/work", "proxy", "stack"])
+  const contexts = Discovery.classifyDockerPorts(raw).contexts
+  const sites = Discovery.proxySiteContexts(contexts, { abcdef123456: {
+    80: ["cms.localhost", "www.localhost", "*.localhost", "attacker.example", "<img>.localhost"],
+    443: ["secure.localhost"],
+  } })
+  assert.deepEqual(plain(sites.map(site => [site.parentId, Discovery.probeUrl({ context: site, scheme: "http", target: "/" })])), [
+    ["docker:abcdef123456:8080", "http://cms.localhost:8080/"],
+    ["docker:abcdef123456:8080", "http://www.localhost:8080/"],
+    ["docker:abcdef123456:8443", "http://secure.localhost:8443/"],
+  ])
+  const initialProbe = Discovery.firstProbe(sites[2], { scheme: "http", target: "/" }, true)
+  assert.equal(initialProbe.scheme, "https")
+  const fallback = Discovery.probeResult(initialProbe, 0)
+  assert.equal(fallback.retry.scheme, "http")
+  assert.equal(Discovery.siteUrl(sites[2], "https"), "https://secure.localhost:8443/")
+})
+
 test("does not HTTP-probe remapped database ports", () => {
   const raw = [
     '["f7caa08d69cb","api-db-1","postgres:18","0.0.0.0:15432->5432/tcp","/work/api","db","api"]',
@@ -331,6 +352,7 @@ test("does not HTTP-probe remapped database ports", () => {
     id: "docker:b49bb7bdabef:15672",
     source: "docker",
     containerId: "b49bb7bdabef",
+    containerPort: 15672,
     dependencyStates: "queue unknown",
     displayName: "api / queue",
     projectRoot: "/work/api",
@@ -460,6 +482,16 @@ test("process identity participates in stable server IDs", () => {
 test("maps out-of-order curl status lines to responding transfers, including HTTP errors", () => {
   const raw = "2\t501\n1\t000\n3\t405\n0\t204\n"
   assert.deepEqual(plain(Discovery.probeStatuses(raw)), [204, 0, 501, 405])
+})
+
+test("proxy route probes try HTTP when the TLS entry point only returns 404", () => {
+  const context = { siteHost: "app.localhost", process: { command: "" } }
+  let probe = Discovery.firstProbe(context, { target: "*" })
+  assert.equal(probe.target, "/")
+  for (const status of [404, 404]) probe = Discovery.probeResult(probe, status).retry
+  assert.equal(probe.scheme, "http")
+  assert.deepEqual(plain(Discovery.probeResult(probe, 200)), { scheme: "http", target: "/" })
+  assert.deepEqual(plain(Discovery.probeResult(probe, 0)), { scheme: "https", target: "/", exhausted: true })
 })
 
 test("probes learn a quiet target without requiring any specific route", () => {

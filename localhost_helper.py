@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Sequence
 from urllib.parse import urlsplit
 
+import proxy_sites
 from project_metadata import ProjectInspector
 
 
@@ -722,22 +723,18 @@ def run_command(
         raise LocalhostError(str(error)) from error
 
 
-def discover_docker() -> int:
-    """Forward complete inventory rows and keep both Docker streams bounded."""
-    try:
-        process = subprocess.Popen(
-            ["docker", "ps", "--all", "--format", DOCKER_INVENTORY_FORMAT],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-        )
-    except FileNotFoundError:
-        return 127  # Docker is optional.
-    except OSError as error:
-        print(error, file=sys.stderr)
-        return 1
+def bounded_docker_output(command: Sequence[str], timeout: float) -> tuple[int, bytes, bytes, bool]:
+    return bounded_output(["docker", *command], timeout)
 
-    inventory = bytearray()
+
+def bounded_output(command: Sequence[str], timeout: float) -> tuple[int, bytes, bytes, bool]:
+    process = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    )
+    output = bytearray()
     diagnostic = bytearray()
-    deadline = time.monotonic() + 3
+    deadline = time.monotonic() + timeout
     with process:
         streams = [process.stdout, process.stderr]
         try:
@@ -753,26 +750,82 @@ def discover_docker() -> int:
                     elif stream is process.stderr:
                         diagnostic.extend(chunk[:4096 - len(diagnostic)])
                     else:
-                        available = MAX_DOCKER_INVENTORY_BYTES - len(inventory)
-                        inventory.extend(chunk[:available])
+                        available = MAX_DOCKER_INVENTORY_BYTES - len(output)
+                        output.extend(chunk[:available])
                         if len(chunk) > available:
-                            del inventory[inventory.rfind(b"\n") + 1:]
-                            sys.stdout.buffer.write(inventory)
-                            print("Docker discovery is incomplete: container inventory exceeds 256 KiB", file=sys.stderr)
-                            return 0
+                            return 0, bytes(output), bytes(diagnostic), True
             status = process.wait(timeout=max(0, deadline - time.monotonic()))
-        except (TimeoutError, subprocess.TimeoutExpired):
-            print("Docker discovery timed out", file=sys.stderr)
-            return 1
         finally:
             if process.returncode is None:
                 os.killpg(process.pid, signal.SIGKILL)
+    return status, bytes(output), bytes(diagnostic), False
+
+
+def discover_docker() -> int:
+    """Forward complete inventory rows and keep both Docker streams bounded."""
+    try:
+        status, inventory, diagnostic, truncated = bounded_docker_output(
+            ["ps", "--all", "--format", DOCKER_INVENTORY_FORMAT], 3,
+        )
+    except FileNotFoundError:
+        return 127  # Docker is optional.
+    except (TimeoutError, subprocess.TimeoutExpired):
+        print("Docker discovery timed out", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(error, file=sys.stderr)
+        return 1
 
     if status:
         sys.stderr.buffer.write(diagnostic)
         return 1
+    if truncated:
+        inventory = inventory[:inventory.rfind(b"\n") + 1]
+        print("Docker discovery is incomplete: container inventory exceeds 256 KiB", file=sys.stderr)
     sys.stdout.buffer.write(inventory)
     return 0
+
+
+def discover_sites(container_ids: Sequence[str]) -> dict[str, dict[int, list[str | dict]]]:
+    ids = list(dict.fromkeys(value for value in container_ids if CONTAINER_ID_RE.fullmatch(value)))[:128]
+    if not ids:
+        return {}
+    deadline = time.monotonic() + 3
+
+    def run(argv: Sequence[str]) -> str:
+        timeout = min(1.5, deadline - time.monotonic())
+        if timeout <= 0:
+            raise TimeoutError
+        status, data, _, truncated = bounded_output(argv, timeout)
+        if status or truncated:
+            raise OSError("Proxy inventory unavailable")
+        return data.decode(errors="replace")
+
+    results = {}
+    try:
+        status, output, _, truncated = bounded_docker_output([
+            "inspect", "--type", "container", "--format", "[{{json .Id}},{{json .Path}},{{json .Args}},{{json .Name}},{{json .NetworkSettings.Ports}}]", *ids,
+        ], 1)
+        if (status and not output) or truncated:
+            return {}
+        for line in output.splitlines():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                full_id, entrypoint, args, name, ports = json.loads(line)
+                if not CONTAINER_ID_RE.fullmatch(full_id):
+                    continue
+                container_id = next((value for value in ids if full_id.startswith(value)), None)
+                if not container_id:
+                    continue
+                command = [entrypoint, *(args or [])]
+                results[container_id] = proxy_sites.extract(full_id, command, name, ports or {}, run)
+            except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.TimeoutExpired, RecursionError):
+                continue
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    return results
 
 
 def docker_action(container_id: str, action: str) -> None:
@@ -809,6 +862,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Secure Localhost plugin actions")
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("discover-docker", help="List containers with bounded output")
+    sites_parser = subparsers.add_parser("discover-sites", help="Find local hostnames from running proxy containers")
+    sites_parser.add_argument("--containers", required=True)
 
     inspect_parser = subparsers.add_parser("inspect", help="Read owned process metadata")
     inspect_parser.add_argument("--pids", required=True)
@@ -844,7 +899,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         if arguments.command == "discover-docker":
             return discover_docker()
-        if arguments.command == "inspect":
+        if arguments.command == "discover-sites":
+            json_print(discover_sites(arguments.containers.split(",")))
+        elif arguments.command == "inspect":
             inspector = ProjectInspector()
             try:
                 paths = json.loads(arguments.paths)

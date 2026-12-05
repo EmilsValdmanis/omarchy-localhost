@@ -269,6 +269,7 @@ function classifyDockerPorts(raw, ignoredPorts, alwaysIncludePorts) {
   var alwaysInclude = alwaysIncludePorts || {}
   var records = []
   var composeInventory = new Map()
+  var runningIds = []
   var mappingsToExpand = []
   var count = 0
   var diagnosticKeys = {}
@@ -296,6 +297,7 @@ function classifyDockerPorts(raw, ignoredPorts, alwaysIncludePorts) {
     var state = String(record[7] || "")
     var oneOff = String(record[10] || "").toLowerCase() === "true"
     if (!containerId) continue
+    if (state === "running") runningIds.push(containerId)
     var composeService = project && service && !oneOff
     if (composeService && state)
       Compose.recordReplica(composeInventory, cwd, project, service, String(record[11] || containerName),
@@ -303,7 +305,7 @@ function classifyDockerPorts(raw, ignoredPorts, alwaysIncludePorts) {
     if (!publishedPorts || (state && state !== "running")) continue
 
     var entry = { containerId: containerId, containerName: containerName, image: image,
-      cwd: cwd, service: service, project: project, grouped: {},
+      cwd: cwd, service: service, project: project, grouped: {}, containerPorts: {},
       serviceKey: composeService ? "compose:" + JSON.stringify([cwd, project, service]) : "",
       dependsOn: composeService ? String(record[9] || "") : "" }
     records.push(entry)
@@ -352,6 +354,7 @@ function classifyDockerPorts(raw, ignoredPorts, alwaysIncludePorts) {
       if (!grouped[hostPort]) {
         if (count >= MAX_DOCKER_PORTS) { stats.truncated = true; return }
         grouped[hostPort] = []
+        mapping.entry.containerPorts[hostPort] = mapping.containerPort + hostPort - mapping.port
         count++
       }
       if (grouped[hostPort].indexOf(mapping.address) === -1) grouped[hostPort].push(mapping.address)
@@ -384,6 +387,7 @@ function classifyDockerPorts(raw, ignoredPorts, alwaysIncludePorts) {
         id: "docker:" + entry.containerId + ":" + hostPort,
         source: "docker",
         containerId: entry.containerId,
+        containerPort: entry.containerPorts[rawPort],
         dependencyStates: states,
         serviceKey: entry.serviceKey,
         projectRoot: entry.cwd || (entry.project ? "compose:" + entry.project : "docker:" + entry.containerId),
@@ -405,7 +409,7 @@ function classifyDockerPorts(raw, ignoredPorts, alwaysIncludePorts) {
     }
   }
   contexts.sort(function(a, b) { return a.listener.port - b.listener.port })
-  return { contexts: contexts, diagnostics: stats.diagnostics, truncated: stats.truncated }
+  return { contexts: contexts, diagnostics: stats.diagnostics, truncated: stats.truncated, runningIds: runningIds }
 }
 
 function contextId(context) {
@@ -414,7 +418,8 @@ function contextId(context) {
 }
 
 function probeCacheKey(context) {
-  return JSON.stringify([contextId(context), Network.probeHost(context.listener.addresses || []), schemeFor(context.process.command),
+  return JSON.stringify([contextId(context), Network.probeHost(context.listener.addresses || []),
+    context.siteHost ? "https" : schemeFor(context.process.command),
     context.process.cwdDeleted === true])
 }
 
@@ -429,7 +434,42 @@ function schemeFor(command) {
 function probeUrl(probe) {
   var listener = probe.context.listener
   var path = probe.target === "*" ? "/" : probe.target
-  return probe.scheme + "://" + Network.urlHost(Network.probeHost(listener.addresses)) + ":" + listener.port + path
+  var host = probe.context.siteHost || Network.probeHost(listener.addresses)
+  return probe.scheme + "://" + Network.urlHost(host) + ":" + listener.port + path
+}
+
+var LOCAL_SITE_HOST_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:localhost|ddev\.site)$/
+
+function proxySiteContexts(contexts, sitesByContainer) {
+  var sites = []
+  for (var context of contexts) {
+    // A .localhost URL in the browser can only use a standard loopback address.
+    var addresses = context.listener.addresses.filter(function(address) {
+      return address === "127.0.0.1" || address === "::1" || Network.isUnspecified(address)
+    })
+    if (!addresses.length) continue
+    var hosts = sitesByContainer[context.containerId]?.[context.containerPort]
+    if (!Array.isArray(hosts)) continue
+    for (var route of hosts.slice(0, 16)) {
+      var host = typeof route === "string" ? route : route?.host
+      if (typeof host !== "string" || host.length > 253 || !LOCAL_SITE_HOST_RE.test(host)) continue
+      sites.push(Object.assign({}, context, {
+        id: contextId(context) + ":site:" + host,
+        parentId: contextId(context),
+        siteHost: host,
+        backend: route?.backend,
+        listener: Object.assign({}, context.listener, { addresses: addresses })
+      }))
+      if (sites.length >= MAX_DOCKER_PORTS) return sites
+    }
+  }
+  return sites
+}
+
+function siteUrl(context, scheme) {
+  var port = context.listener.port
+  var standardPort = scheme === "https" ? 443 : 80
+  return scheme + "://" + context.siteHost + (port === standardPort ? "" : ":" + port) + "/"
 }
 
 function browserResponse(status) {
@@ -463,6 +503,7 @@ function serverFromContext(context, scheme, lanRoute, lanInterfaces) {
     source: String(context.source || "process"),
     containerId: String(context.containerId || ""),
     dependencyStates: context.dependencyStates || "",
+    sitesJson: JSON.stringify(context.sites || []),
     serviceKey: context.serviceKey || process.serviceKey || "",
     serviceName: context.displayName || (process.serviceEntry
       ? Paths.basename(process.cwd) + " / " + process.serviceEntry : ""),
@@ -493,17 +534,30 @@ function serverFromContext(context, scheme, lanRoute, lanInterfaces) {
 // Try the ordinary homepage first. Only look for another target when a server
 // rejects that request. A general server failure or rate limit needs no retry.
 var PROBE_TARGETS = ["/", "/health", "*"]
+var SITE_PROBE_TARGETS = ["/", "/health"]
 
 function firstProbe(context, cached, manual) {
-  var target = (cached && cached.target) || "/"
+  // OPTIONS * can succeed at the proxy without reaching the named site.
+  var targets = context.siteHost ? SITE_PROBE_TARGETS : PROBE_TARGETS
+  var cachedTarget = cached && cached.target
+  var target = targets.indexOf(cachedTarget) === -1 ? "/" : cachedTarget
   return {
     context: context,
-    scheme: (cached && cached.scheme) || schemeFor(context.process.command),
+    scheme: context.siteHost ? "https" : ((cached && cached.scheme) || schemeFor(context.process.command)),
     target: target,
-    remaining: cached && cached.exhausted && !manual ? [] : PROBE_TARGETS.filter(function(item) { return item !== target }),
+    remaining: cached && cached.exhausted && !manual ? [] : targets.filter(function(item) { return item !== target }),
     alternateTarget: target,
     firstResponse: ""
   }
+}
+
+function alternateProbe(probe, fallback) {
+  var scheme = probe.scheme === "http" ? "https" : "http"
+  var alternate = firstProbe(probe.context, { target: probe.alternateTarget, scheme: scheme })
+  alternate.scheme = scheme
+  alternate.alternateTarget = ""
+  alternate.fallback = fallback
+  return alternate
 }
 
 function probeResult(probe, status) {
@@ -512,20 +566,20 @@ function probeResult(probe, status) {
   if (responded && !rejected) return { scheme: probe.scheme, target: probe.target }
   var firstResponse = probe.firstResponse || (responded ? probe.target : "")
   if (firstResponse) {
-    if (!probe.remaining.length) return { scheme: probe.scheme, target: firstResponse, exhausted: true }
-    return { retry: Object.assign({}, probe, { target: probe.remaining[0],
-      remaining: probe.remaining.slice(1), firstResponse: firstResponse }) }
+    var firstStatus = probe.firstStatus || status
+    if (probe.remaining.length) return { retry: Object.assign({}, probe, { target: probe.remaining[0],
+      remaining: probe.remaining.slice(1), firstResponse: firstResponse, firstStatus: firstStatus }) }
+    var result = { scheme: probe.scheme, target: firstResponse, exhausted: true }
+    // A proxy can negotiate TLS on an HTTP entry point and return its default 404.
+    if (probe.context.siteHost && probe.alternateTarget && firstStatus === 404)
+      return { retry: alternateProbe(probe, result) }
+    return probe.fallback || result
   }
   // A stale learned endpoint can go silent while the listener still serves HTTP.
   if (probe.target !== "/") return { retry: Object.assign({}, probe, {
     target: "/", remaining: probe.remaining.filter(function(item) { return item !== "/" }) }) }
-  if (probe.alternateTarget) {
-    var scheme = probe.scheme === "http" ? "https" : "http"
-    var alternate = firstProbe(probe.context, { target: probe.alternateTarget, scheme: scheme })
-    alternate.alternateTarget = ""
-    return { retry: alternate }
-  }
-  return { scheme: "" }
+  if (probe.alternateTarget) return { retry: alternateProbe(probe) }
+  return probe.fallback || { scheme: "" }
 }
 
 function probeStatuses(raw) {
