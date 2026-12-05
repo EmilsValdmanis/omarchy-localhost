@@ -73,19 +73,22 @@ Item {
     pendingDiagnostics = dockerResult.diagnostics
     if (dockerResult.truncated) addWarning("Docker discovery is incomplete: published ports exceed the discovery limit")
     listenerCount = pendingListeners.length
-    var processIds = []
-    var paths = []
+    var processIds = new Set()
+    var paths = new Set()
     for (let i = 0; i < pendingListeners.length; i++) {
-      let pid = String(pendingListeners[i].pid)
-      if (processIds.indexOf(pid) === -1) processIds.push(pid)
+      processIds.add(String(pendingListeners[i].pid))
     }
     for (let c = 0; c < pendingContexts.length; c++) {
       let path = pendingContexts[c].process.cwd
-      if (path && paths.indexOf(path) === -1) paths.push(path)
+      if (path) paths.add(path)
+    }
+    if (!processIds.size && !paths.size) {
+      cacheMetadata('{"ok":true,"processes":[]}', "")
+      return
     }
     metadataProcess.start([
-      "python3", helperPath, "inspect", "--pids", processIds.join(","),
-      "--uid", String(currentUid), "--paths", JSON.stringify(paths.slice(0, 256))
+      "python3", helperPath, "inspect", "--pids", Array.from(processIds).join(","),
+      "--uid", String(currentUid), "--paths", JSON.stringify(Array.from(paths).slice(0, 256))
     ])
   }
 
@@ -155,13 +158,8 @@ Item {
       for (let id in siteCache) sites[id] = siteCache[id].sites
       pendingContexts = pendingContexts.concat(Discovery.proxySiteContexts(pendingContexts, sites))
     }
-    var nextCache = {}
-    for (let c = 0; c < pendingContexts.length; c++) {
-      let key = Discovery.probeCacheKey(pendingContexts[c])
-      if (probeCache[key]) nextCache[key] = probeCache[key]
-    }
-    probeCache = nextCache
     var plan = Discovery.probePlan(pendingContexts, probeCache, Date.now(), scanReason !== "")
+    probeCache = plan.cache
     pendingSchemes = plan.schemes
     if (!plan.pending.length) { applyCandidates(); return }
     probeCandidates(plan.pending)

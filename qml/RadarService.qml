@@ -22,12 +22,11 @@ Item {
   property string alwaysIncludePorts: ""
   property string selectedLanInterface: ""
   property alias servers: serverModel
-  readonly property int serverCount: {
+  readonly property var resourceTargets: {
     var currentRevision = revision
-    var rows = []
-    for (let i = 0; i < serverModel.count; i++) rows.push(serverModel.get(i))
-    return Servers.countRows(Servers.targets(rows))
+    return Servers.targets(Servers.modelRows(serverModel))
   }
+  readonly property int serverCount: Servers.countRows(resourceTargets)
   property int revision: 0
   property string lanIp: ""
   property string lanInterface: ""
@@ -92,15 +91,16 @@ Item {
       activeKeys[key] = true
       server.memoryBytes = resourceByKey[key] === undefined ? -1 : resourceByKey[key]
       server.memoryHistory = memoryHistoryByKey[key] || []
-      let sites = JSON.parse(server.sitesJson)
-      for (let site of sites) {
-        if (!site.backend) continue
+      let sites = entry.context.sites || []
+      if (sites.length) server.sitesJson = JSON.stringify(sites.map(function(site) {
+        if (!site.backend) return site
         let backendKey = "docker:" + site.backend.containerId
         activeKeys[backendKey] = true
-        site.memoryBytes = resourceByKey[backendKey]
-        site.memoryHistory = memoryHistoryByKey[backendKey]
-      }
-      server.sitesJson = JSON.stringify(sites)
+        return Object.assign({}, site, {
+          memoryBytes: resourceByKey[backendKey],
+          memoryHistory: memoryHistoryByKey[backendKey]
+        })
+      }))
       nextServers.push(server)
     }
     var nextResources = {}
@@ -139,48 +139,48 @@ Item {
   function sampleResources(force, source) {
     if (currentUid < 0) return
     var now = Date.now()
-    var pids = []
-    var containers = []
+    var pids = new Set()
+    var containers = new Set()
     var keys = []
     var missingNative = false
     var missingDocker = false
-    var rows = []
-    for (let i = 0; i < serverModel.count; i++) rows.push(serverModel.get(i))
-    for (let server of Servers.targets(rows)) {
+    for (let server of resourceTargets) {
       let key = Sources.key(server)
       keys.push(key)
       if (server.source === "docker") {
-        if (containers.indexOf(server.containerId) === -1) containers.push(server.containerId)
+        containers.add(server.containerId)
         if (resourceByKey[key] === undefined) missingDocker = true
       } else {
-        if (pids.indexOf(String(server.pid)) === -1) pids.push(String(server.pid))
+        pids.add(String(server.pid))
         if (resourceByKey[key] === undefined) missingNative = true
       }
     }
-    var nextResources = Object.assign({}, resourceByKey)
+    var nextResources = null
     if (source !== "docker" && (force || missingNative || now - lastNativeResourceScanMs >= nativeResourceIntervalMs)) {
       if (resourceProcess.busy) {
         if (force || missingNative) resourceRescanQueued = true
       } else {
         lastNativeResourceScanMs = now
+        nextResources = Object.assign({}, resourceByKey)
         for (let k = 0; k < keys.length; k++)
           if (Sources.belongsTo(keys[k], "process") && nextResources[keys[k]] === undefined) nextResources[keys[k]] = -1
-        resourceProcess.start(["python3", helperPath, "resources", "--pids", pids.join(","), "--uid", String(currentUid)])
+        resourceProcess.start(["python3", helperPath, "resources", "--pids", Array.from(pids).join(","), "--uid", String(currentUid)])
       }
     }
-    if (source !== "process" && includeDocker && containers.length
+    if (source !== "process" && includeDocker && containers.size
         && (force || missingDocker || now - lastDockerResourceScanMs >= dockerResourceIntervalMs)) {
       if (dockerMemoryProcess.busy) {
         if (force || missingDocker) dockerResourceRescanQueued = true
       } else {
         lastDockerResourceScanMs = now
+        if (!nextResources) nextResources = Object.assign({}, resourceByKey)
         for (let d = 0; d < keys.length; d++)
           if (Sources.belongsTo(keys[d], "docker") && nextResources[keys[d]] === undefined) nextResources[keys[d]] = -1
         dockerMemoryProcess.start(["python3", helperPath, "resources", "--pids", "", "--uid", String(currentUid),
-          "--containers", containers.join(","), "--no-system"])
+          "--containers", Array.from(containers).join(","), "--no-system"])
       }
     }
-    resourceByKey = nextResources
+    if (nextResources) resourceByKey = nextResources
   }
 
   function finishResourceSample(raw, docker, exitCode) {
@@ -251,9 +251,7 @@ Item {
 
   function stopProject(projectRoot) {
     if (actionBusy) return false
-    var rows = []
-    for (let index = 0; index < serverModel.count; index++) rows.push(serverModel.get(index))
-    var targets = Actions.projectStopTargets(rows, projectRoot)
+    var targets = Actions.projectStopTargets(Servers.modelRows(serverModel), projectRoot)
     if (!targets.length) return false
     stoppingProjectRoot = projectRoot
     projectStopQueue = targets

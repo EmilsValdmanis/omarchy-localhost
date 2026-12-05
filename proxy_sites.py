@@ -56,20 +56,6 @@ def caddy_config_path(command: list[str]) -> str:
     return config if adapter == "caddyfile" and config != "-" else ""
 
 
-def caddy_pairs(config):
-    servers = ((json.loads(config).get("apps") or {}).get("http") or {}).get("servers") or {}
-    for server in servers.values():
-        hosts = [
-            name for route in server.get("routes", []) for matcher in route.get("match", [])
-            for name in matcher.get("host", [])
-            if isinstance(name, str) and name.lower().removesuffix(".").endswith(".localhost")
-        ]
-        for address in server.get("listen", []):
-            match = TCP_LISTEN_PORT_RE.fullmatch(address)
-            if match:
-                yield from ((int(match[1]), host) for host in hosts)
-
-
 def routes(pairs):
     grouped = {}
     for port, name in pairs:
@@ -337,16 +323,17 @@ def docker_endpoints(run, ddev=False):
     }
 
 
-def matching_endpoints(host, networks, endpoints):
-    matches = set()
+def endpoint_aliases(networks, endpoints):
+    owners = {}
     for i, (name, attached, _) in endpoints.items():
         for network in networks.keys() & attached.keys():
             endpoint = attached[network]
             aliases = [name, i, i[:12], endpoint.get("IPAddress"),
                        *(endpoint.get("Aliases") or []), *(endpoint.get("DNSNames") or [])]
-            if host in aliases:
-                matches.add(i)
-    return matches
+            for alias in aliases:
+                if alias:
+                    owners.setdefault(alias, set()).add(i)
+    return owners
 
 
 def attributed(sites, candidates, container, run, *, ddev=False, network=None):
@@ -359,18 +346,21 @@ def attributed(sites, candidates, container, run, *, ddev=False, network=None):
     networks = endpoints.get(container, ("", {}, ()))[1]
     if network:
         networks = {network: networks[network]} if network in networks else {}
+    if ddev:
+        owners = {}
+        for owner, (_, attached, (site, service)) in endpoints.items():
+            if site and service == "web" and networks.keys() & attached.keys():
+                owners.setdefault(site, set()).add(owner)
+    else:
+        owners = endpoint_aliases(networks, endpoints)
     for port, hosts in sites.items():
         for index, host in enumerate(hosts):
             targets = candidates.get((port, host), [])
             if len(targets) != 1 or not targets[0]:
                 continue
-            if ddev:
-                matches = {i for i, (_, attached, labels) in endpoints.items()
-                           if labels == (targets[0], "web") and networks.keys() & attached.keys()}
-            else:
-                matches = matching_endpoints(targets[0], networks, endpoints)
+            matches = owners.get(targets[0], ())
             if len(matches) == 1 and container not in matches:
-                owner = matches.pop()
+                owner = next(iter(matches))
                 hosts[index] = {"host": host, "backend": {"containerId": owner[:12],
                                 "name": endpoints[owner][0], "memoryOnly": True}}
     return sites
@@ -382,8 +372,8 @@ def literal_host(url):
         return match[1]
 
 
-def backend_for(routes, container, endpoints):
-    _, networks, project = endpoints.get(container, ("", {}, ()))
+def backend_for(routes, container, endpoints, aliases):
+    _, _, project = endpoints.get(container, ("", {}, ()))
     owners = set()
 
     def collect(route):
@@ -393,7 +383,7 @@ def backend_for(routes, container, endpoints):
                     owners.add(None)
                 for upstream in handler.get("upstreams", []):
                     dial = re.fullmatch(r"([a-zA-Z0-9_.-]+):([0-9]+)", upstream.get("dial", ""))
-                    matches = matching_endpoints(dial[1], networks, endpoints) if dial and 0 < int(dial[2]) <= 65535 else set()
+                    matches = aliases.get(dial[1]) if dial and 0 < int(dial[2]) <= 65535 else None
                     owners.update(matches or {None})
             for nested in handler.get("routes", []):
                 collect(nested)
@@ -408,27 +398,38 @@ def backend_for(routes, container, endpoints):
 
 
 def caddy_sites(config, container, run):
-    sites = routes(caddy_pairs(config))
+    servers = ((json.loads(config).get("apps") or {}).get("http") or {}).get("servers") or {}
+    routes_by_port = {}
+    pairs = []
+    for server in servers.values():
+        server_routes = server.get("routes", [])
+        hosts = [
+            name for route in server_routes for matcher in route.get("match", [])
+            for name in matcher.get("host", [])
+            if isinstance(name, str) and name.lower().removesuffix(".").endswith(".localhost")
+        ]
+        ports = dict.fromkeys(int(match[1]) for address in server.get("listen", [])
+                              if (match := TCP_LISTEN_PORT_RE.fullmatch(address)))
+        for port in ports:
+            routes_by_port.setdefault(port, []).extend(server_routes)
+            pairs.extend((port, host) for host in hosts)
+    sites = routes(pairs)
     if not sites or '"reverse_proxy"' not in config:
         return sites
     try:
         endpoints = docker_endpoints(run)
     except (OSError, ValueError, TypeError, KeyError, TimeoutError, subprocess.TimeoutExpired):
         return sites
-    servers = json.loads(config)["apps"]["http"]["servers"].values()
+    aliases = endpoint_aliases(endpoints.get(container, ("", {}, ()))[1], endpoints)
     for port, hosts in sites.items():
         for index, host in enumerate(hosts):
             applicable = []
-            for server in servers:
-                if not any((m := TCP_LISTEN_PORT_RE.fullmatch(addr)) and int(m[1]) == port
-                           for addr in server.get("listen", [])):
-                    continue
-                for route in server.get("routes", []):
-                    matchers = route.get("match") or [{}]
-                    if any(not m.get("host") or any(h.lower().rstrip(".") == host or "*" in h
-                                                    for h in m["host"]) for m in matchers):
-                        applicable.append(route)
-            backend = backend_for(applicable, container, endpoints)
+            for route in routes_by_port[port]:
+                matchers = route.get("match") or [{}]
+                if any(not m.get("host") or any(h.lower().rstrip(".") == host or "*" in h
+                                                for h in m["host"]) for m in matchers):
+                    applicable.append(route)
+            backend = backend_for(applicable, container, endpoints, aliases)
             if backend:
                 hosts[index] = {"host": host, "backend": backend}
     return sites

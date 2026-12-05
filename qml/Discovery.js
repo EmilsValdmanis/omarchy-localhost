@@ -129,14 +129,16 @@ function parseProcessPayload(raw, currentUid) {
 function probePlan(contexts, cache, now, bypassCache) {
   var schemes = {}
   var pending = []
+  var activeCache = {}
   for (var i = 0; i < contexts.length; i++) {
     var context = contexts[i]
-    var id = contextId(context)
-    var cached = cache[probeCacheKey(context)]
+    var key = probeCacheKey(context)
+    var cached = cache[key]
+    if (cached) activeCache[key] = cached
     if (bypassCache || !cached || Number(cached.expiresAt || 0) <= now) pending.push(context)
-    else if (cached.scheme) schemes[id] = cached.scheme
+    else if (cached.scheme) schemes[contextId(context)] = cached.scheme
   }
-  return { schemes: schemes, pending: pending }
+  return { schemes: schemes, pending: pending, cache: activeCache }
 }
 
 function declaredPorts(command) {

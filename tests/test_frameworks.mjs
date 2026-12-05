@@ -71,3 +71,9 @@ test("keeps unknown servers on the letter fallback path", () => {
     id: "server",
   })
 })
+
+test("command rule priority survives wrappers and repeated partial matches", () => {
+  assert.equal(Frameworks.frameworkFor("bun run vite next dev").id, "next")
+  assert.equal(Frameworks.frameworkFor("php wrapper php artisan serve").id, "laravel")
+  assert.equal(Frameworks.frameworkFor("constructor __proto__").id, "server")
+})

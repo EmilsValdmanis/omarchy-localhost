@@ -11,9 +11,6 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 from dataclasses import dataclass
-import hashlib
-import http.client
-import ipaddress
 import json
 import os
 import re
@@ -21,17 +18,14 @@ import select
 import shlex
 import shutil
 import signal
-import socket
-import ssl
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Sequence
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING, Any, Sequence
 
-import proxy_sites
-from project_metadata import ProjectInspector
+if TYPE_CHECKING:
+    from project_metadata import ProjectInspector
 
 
 CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{12,64}$")
@@ -250,7 +244,10 @@ def inspect_processes(
     expected_uid: int,
     inspector: ProjectInspector | None = None,
 ) -> list[dict[str, Any]]:
-    inspector = inspector or ProjectInspector()
+    if inspector is None:
+        from project_metadata import ProjectInspector
+
+        inspector = ProjectInspector()
     processes = []
     for pid in dict.fromkeys(pids):
         process = inspect_process(pid, expected_uid)
@@ -299,6 +296,8 @@ def native_service(process: dict) -> tuple[str, str]:
         if not re.fullmatch(r"--port=\d+", arg) and not ("-p" in port_flags and re.fullmatch(r"-p\d+", arg)):
             args.append(arg)
         i += 1
+    import hashlib
+
     identity = json.dumps([str(cwd), runtime, entry_path, args]).encode()
     return "native:" + hashlib.sha256(identity).hexdigest(), label
 
@@ -446,6 +445,8 @@ def validate_restart_command(
 
 def listening_endpoints(directory: Path) -> set[tuple[str, int]]:
     """Find TCP listening sockets owned by this process, not another port user."""
+    import socket
+
     inodes = set()
     try:
         for descriptor in (directory / "fd").iterdir():
@@ -477,6 +478,8 @@ def listening_endpoints(directory: Path) -> set[tuple[str, int]]:
 
 
 def owned_probe_host(directory: Path, endpoint: tuple[str, str, int]) -> str | None:
+    import ipaddress
+
     _scheme, host, port = endpoint
     addresses = sorted(address for address, bound_port in listening_endpoints(directory) if bound_port == port)
     for address in addresses:
@@ -496,6 +499,9 @@ def owned_probe_host(directory: Path, endpoint: tuple[str, str, int]) -> str | N
 
 
 def restart_endpoint(url: str) -> tuple[str, str, int]:
+    import ipaddress
+    from urllib.parse import urlsplit
+
     try:
         parsed = urlsplit(url)
         if (parsed.scheme not in {"http", "https"} or not parsed.hostname
@@ -514,6 +520,9 @@ def wait_for_restart_ready(
     server: RestartedServer, endpoint: tuple[str, str, int],
     timeout: float = RESTART_READY_TIMEOUT, *, probe_target: str = "/",
 ) -> None:
+    import http.client
+    import ssl
+
     restarted = server.process
     scheme, host, port = endpoint
     deadline = time.monotonic() + timeout
@@ -790,16 +799,27 @@ def discover_sites(container_ids: Sequence[str]) -> dict[str, dict[int, list[str
     ids = list(dict.fromkeys(value for value in container_ids if CONTAINER_ID_RE.fullmatch(value)))[:128]
     if not ids:
         return {}
+    import proxy_sites
+
     deadline = time.monotonic() + 3
+    inventory: dict[tuple[str, ...], str] = {}
 
     def run(argv: Sequence[str]) -> str:
+        # All matching proxies can use the same successful Docker snapshot.
+        # Keep config dumps and failures independent.
+        key = tuple(argv) if argv[0] == "docker" and argv[1] in ("ps", "inspect") else None
+        if key in inventory:
+            return inventory[key]
         timeout = min(1.5, deadline - time.monotonic())
         if timeout <= 0:
             raise TimeoutError
         status, data, _, truncated = bounded_output(argv, timeout)
         if status or truncated:
             raise OSError("Proxy inventory unavailable")
-        return data.decode(errors="replace")
+        output = data.decode(errors="replace")
+        if key is not None:
+            inventory[key] = output
+        return output
 
     results = {}
     try:
@@ -902,6 +922,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         if arguments.command == "discover-sites":
             json_print(discover_sites(arguments.containers.split(",")))
         elif arguments.command == "inspect":
+            from project_metadata import ProjectInspector
+
             inspector = ProjectInspector()
             try:
                 paths = json.loads(arguments.paths)

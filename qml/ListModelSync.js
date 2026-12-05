@@ -8,20 +8,30 @@ function sync(model, entries, key, equal) {
     rows.push(row)
   }
   var changed = false
+  var currentKeys = []
   for (var old = model.count - 1; old >= 0; old--) {
-    if (!incoming[model.get(old)[key]]) {
+    var oldKey = model.get(old)[key]
+    if (incoming[oldKey]) currentKeys.push(oldKey)
+    else {
       model.remove(old)
       changed = true
     }
   }
+  currentKeys.reverse()
   for (var target = 0; target < rows.length; target++) {
     var next = rows[target]
-    if (target >= model.count || model.get(target)[key] !== next[key]) {
-      var current = target + 1
-      while (current < model.count && model.get(current)[key] !== next[key]) current++
-      if (current < model.count) model.move(current, target, 1)
-      else model.insert(target, next)
+    var nextKey = next[key]
+    if (currentKeys[target] !== nextKey) {
       changed = true
+      var current = currentKeys.indexOf(nextKey, target + 1)
+      if (current === -1) {
+        model.insert(target, next)
+        currentKeys.splice(target, 0, nextKey)
+        continue
+      }
+      model.move(current, target, 1)
+      currentKeys.splice(current, 1)
+      currentKeys.splice(target, 0, nextKey)
     }
     if (!equal(model.get(target), next)) {
       model.set(target, next)
