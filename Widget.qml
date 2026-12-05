@@ -192,6 +192,7 @@ BarWidget {
           port: server.port,
           cwdDeleted: server.cwdDeleted,
           localUrl: server.localUrl,
+          sites: JSON.parse(server.sitesJson),
           lanUrl: server.lanUrl,
           lanInterface: server.lanInterface,
           lanSubnet: server.lanSubnet,

@@ -47,6 +47,23 @@ Probes use the `omarchy-localhost` user agent.
   dependencies, including databases with private ports. A dot flags a problem.
   If the container listing exceeds 256 KiB, Localhost uses the complete rows
   within that limit and shows a warning that discovery is incomplete.
+- **Proxy sites** — Localhost lists concrete local hostnames under each Docker proxy’s published port.
+  It reads Caddyfiles for `*.localhost`, Nginx server blocks from `nginx -T` (including
+  virtual-host files), and Apache names and aliases from `httpd -S` or `apache2ctl -S`.
+  Traefik discovery uses literal router `Host` rules from its local Docker provider.
+  It reads provider settings and entry point addresses from command-line flags
+  and supports the default Docker socket without label constraints.
+  For the DDEV router, `ddev list -j` supplies URLs
+  for running projects, including `*.ddev.site`. Site probes connect over loopback.
+  Select a site to open or copy its URL. Caddy routes with a single identifiable
+  Docker backend show the app's RAM history and let you restart or stop its
+  container. The parent controls the proxy itself. Project-wide stops include
+  backends from the same Compose project.
+  Child rows also show RAM history for literal root Nginx proxy_pass and Apache
+  ProxyPass routes, Traefik Host routers with one identifiable port-labeled Docker
+  service, and DDEV projects with an identifiable web container on the router network.
+  Aliases share the container sample. These child rows offer Open and Copy.
+  Ctrl+R refreshes site discovery immediately.
 - **Stop all** — Stops the whole project in one click, including servers hidden
   by a search or fold. Hover over the button to see how many it will stop.
 - **Skipped** — Look here if a server is missing or you want to restore one

@@ -101,9 +101,9 @@ Item {
   readonly property color foreground: Theme.Color.popups.text
   readonly property color dim: Qt.darker(foreground, 1.4)
   readonly property int panelWidth: Style.space(460)
-  readonly property int serverCount: servers ? servers.count : 0
-  readonly property int resultCount: filteredModel.count
-  readonly property var actionOrder: Actions.visibleOrder
+  property int serverCount: 0
+  property int resultCount: 0
+  readonly property var actionOrder: currentServer?.siteLink ? (currentServer.containerId && !currentServer.memoryOnly ? Actions.backendOrder : Actions.siteActionOrder) : Actions.visibleOrder
   readonly property var currentServer: selectedServer()
   readonly property int projectCount: Object.keys(groups).length
   readonly property real scrollBarGap: Style.space(2)
@@ -147,7 +147,7 @@ Item {
     var currentRevision = revision
     var rows = []
     if (servers) for (let index = 0; index < servers.count; index++) rows.push(servers.get(index))
-    var stats = Memory.memoryBreakdown(rows, systemMemory)
+    var stats = Memory.memoryBreakdown(Servers.targets(rows), systemMemory)
     var activeGroups = Servers.projectGroups(rows)
     for (let project of stats.projects) {
       let group = activeGroups[project.key]
@@ -181,17 +181,33 @@ Item {
     var needle = query.trim().toLowerCase()
     var filtered = []
     var activeServers = []
+    var childRows = new Map()
     if (servers) {
       for (let index = 0; index < servers.count; index++) {
         let server = servers.get(index)
         activeServers.push(server)
-        if (Servers.matchesSearch(server, needle, portFilter)) filtered.push(server)
+        if (!Servers.matchesServerFilter(server, portFilter)) continue
+        let matches = Servers.matchesSearch(server, needle, portFilter)
+        let links = Servers.siteRows(server).filter(function(site) {
+          return Servers.matchesSearch(site, matches ? "" : needle, portFilter)
+        })
+        if (matches || links.length) {
+          filtered.push(server)
+          childRows.set(server.serverId, links)
+        }
       }
     }
     filtered.sort(function(a, b) { return Servers.compareServers(a, b, root.groupByProject) })
-    groups = Servers.projectGroups(filtered, activeServers)
-    if (Servers.syncServerModel(filteredModel, filtered)) filteredRevision++
-    if (ListModelSync.sync(projectModel, ProjectList.entriesFor(filtered, groups, groupByProject, projectCollapseState()), "entryId", ProjectList.entriesEqual))
+    var rows = []
+    for (let server of filtered) {
+      rows.push(server)
+      for (let link of childRows.get(server.serverId)) rows.push(link)
+    }
+    groups = Servers.projectGroups(rows, activeServers)
+    serverCount = Servers.countRows(Servers.targets(activeServers))
+    resultCount = Servers.countRows(rows)
+    if (Servers.syncServerModel(filteredModel, rows)) filteredRevision++
+    if (ListModelSync.sync(projectModel, ProjectList.entriesFor(rows, groups, groupByProject, projectCollapseState()), "entryId", ProjectList.entriesEqual))
       entryRevision++
     var nextIndex = Math.min(selectedIndex, Math.max(0, filteredModel.count - 1))
     if (nextIndex < 0) nextIndex = 0
@@ -254,6 +270,19 @@ Item {
     selectedProjectRoot = projectRoot
     normalizeSelectedAction()
     ensureSelectedVisible()
+  }
+
+  function selectServerRow(index) {
+    selectedIndex = index
+    selectedProjectRoot = ""
+    normalizeSelectedAction()
+    focusNavigation()
+  }
+
+  function openServerRow(index, server) {
+    selectedIndex = index
+    selectedProjectRoot = ""
+    activateAction(Actions.ACTIONS.open, server)
   }
 
   function selectEntry(index) {
@@ -444,14 +473,14 @@ Item {
   }
 
   function requestStop(server, force) {
-    if (!server || actionBusy) return
+    if (!actionEnabled(Actions.ACTIONS.stop, server)) return
     pendingServer = server
     pendingFirewallRule = null
     pendingAction = force ? "force-stop" : "stop"
     confirmDialog.message = force
       ? "Force stop " + server.name + "? Unsaved work may be lost."
       : (server.source === "docker"
-        ? "Stop Docker service " + server.name + " on :" + server.port + "?"
+        ? "Stop Docker container " + server.name + "?"
         : "Stop " + server.name + " on :" + server.port + "?")
     confirmDialog.confirmText = force ? "Force stop" : "Stop"
     confirmDialog.selectedIndex = 0
@@ -1171,6 +1200,11 @@ Item {
           required property var model
           readonly property int serverIndex: model.serverIndex
           readonly property bool selected: index === root.selectedEntryIndex
+          readonly property var serverData: {
+            var currentRevision = root.filteredRevision
+            return serverIndex >= 0 && serverIndex < filteredModel.count
+              ? Servers.normalizeServer(filteredModel.get(serverIndex)) : Servers.normalizeServer({})
+          }
           width: serverList.width
           height: item ? (item as Item).implicitHeight : 0
           sourceComponent: model.projectHeader ? projectHeaderComponent : serverRowComponent
@@ -1203,16 +1237,13 @@ Item {
             id: serverRowComponent
             ServerRow {
               index: entryDelegate.serverIndex
-              server: {
-                var currentRevision = root.filteredRevision
-                return index >= 0 && index < filteredModel.count
-                  ? Servers.normalizeServer(filteredModel.get(index)) : Servers.normalizeServer({})
-              }
+              server: entryDelegate.serverData
               selected: entryDelegate.selected
+              lastSite: entryDelegate.model.lastSite
               foreground: root.foreground
               memoryColor: root.colorForServer(server)
-              onRowSelected: { root.selectedIndex = index; root.selectedProjectRoot = ""; root.focusNavigation() }
-              onOpenRequested: { root.selectedIndex = index; root.selectedProjectRoot = ""; root.activateAction(0, server) }
+              onRowSelected: root.selectServerRow(index)
+              onOpenRequested: root.openServerRow(index, server)
             }
           }
         }

@@ -1508,6 +1508,76 @@ ShellRoot {
         equal(stopSpy.count, 0)
       }
 
+      function test_caddy_links_share_the_proxy_row_without_container_actions() {
+        var proxy = {
+          serverId: "proxy", name: "stack / proxy", source: "docker",
+          containerId: "abcdef123456", projectRoot: "/work/stack", port: 80,
+          localUrl: "http://localhost:80", lanAvailable: true, sitesJson: JSON.stringify([
+            { host: "cms.localhost", url: "http://cms.localhost/" },
+            { host: "www.localhost", url: "http://www.localhost/", backend: { name: "web-1", containerId: "bbbbbbbbbbbb", sameProject: true } }
+          ])
+        }
+        Servers.syncServerModel(servers, [proxy])
+        panel.groupByProject = true
+        panel.revision++
+        tryCompare(list, "count", 4)
+        equal(panel.resultCount, 2)
+        equal(panel.serverCount, 2)
+        equal(panel.groups["/work/stack"].count, 2)
+        equal(panel.groups["/work/stack"].stopCount, 2)
+        panel.focusNavigation()
+        wait(50)
+        keyClick(Qt.Key_Home)
+        keyClick(Qt.Key_Down)
+        equal(panel.selectedServer().serverId, "proxy")
+        keyClick(Qt.Key_Down)
+        equal(panel.selectedServer().name, "cms.localhost")
+        keyClick(Qt.Key_Return)
+        equal(openSpy.signalArguments[0][0].localUrl, "http://cms.localhost/")
+        keyClick(Qt.Key_C, Qt.ControlModifier)
+        equal(copySpy.signalArguments[0][0].localUrl, "http://cms.localhost/")
+        keyClick(Qt.Key_Delete)
+        equal(panel.pendingAction, "")
+        verify(!panel.actionEnabled(Actions.ACTIONS.restart, panel.selectedServer()))
+        keyClick(Qt.Key_Down)
+        equal(panel.selectedServer().name, "web-1")
+        equal(panel.selectedServer().localUrl, "http://www.localhost/")
+        verify(panel.actionEnabled(Actions.ACTIONS.restart, panel.selectedServer()))
+        equal(list.itemAtIndex(1).height, list.itemAtIndex(2).height)
+        equal(list.itemAtIndex(1).height, list.itemAtIndex(3).height)
+        var highlight = findChild(list.itemAtIndex(3), "serverRowHighlight")
+        var connector = findChild(list.itemAtIndex(3), "proxySiteConnector")
+        verify(highlight.hasCursor)
+        verify(connector.width > 0)
+        equal(connector.x + connector.width, highlight.x, "the connector ends at the child highlight")
+        panel.query = "cms.localhost"
+        tryCompare(list, "count", 3)
+        equal(panel.resultCount, 1)
+        panel.query = ""
+        panel.portFilter = "lan"
+        tryCompare(list, "count", 2)
+
+        var discovery = createTemporaryObject(discoveryComponent, tests, { source: "docker", discoveryEnabled: false })
+        discovery.pendingProxyIds = ["abc123456789", "def123456789"]
+        discovery.cacheProxySites(JSON.stringify({ abc123456789: { 80: [
+          { host: "cms.localhost", backend: { name: "cms-1", containerId: "bbbbbbbbbbbb" } }
+        ] }, def123456789: {} }))
+        equal(discovery.siteCache.abc123456789.sites[80][0].backend.name, "cms-1")
+        verify(discovery.siteCache.def123456789.expiresAt > Date.now())
+        discovery.pendingProxyIds = ["abc123456789", "new123456789"]
+        discovery.cacheProxySites("")
+        equal(discovery.siteCache.abc123456789.sites[80][0], "cms.localhost")
+        equal(discovery.siteCache.abc123456789.expiresAt, 0)
+        verify(!discovery.siteCache.new123456789)
+        discovery.pendingContexts = [
+          { containerId: "abc123456789" }, { containerId: "new123456789" }
+        ]
+        discovery.resolveProxySites()
+        var firstOrder = discovery.pendingProxyIds.join(",")
+        discovery.resolveProxySites()
+        verify(discovery.pendingProxyIds.join(",") !== firstOrder)
+      }
+
       function test_project_keyboard_fold_and_jump() {
         groupedFixtures(9)
         panel.focusNavigation()

@@ -22,7 +22,12 @@ Item {
   property string alwaysIncludePorts: ""
   property string selectedLanInterface: ""
   property alias servers: serverModel
-  readonly property int serverCount: serverModel.count
+  readonly property int serverCount: {
+    var currentRevision = revision
+    var rows = []
+    for (let i = 0; i < serverModel.count; i++) rows.push(serverModel.get(i))
+    return Servers.countRows(Servers.targets(rows))
+  }
   property int revision: 0
   property string lanIp: ""
   property string lanInterface: ""
@@ -87,6 +92,15 @@ Item {
       activeKeys[key] = true
       server.memoryBytes = resourceByKey[key] === undefined ? -1 : resourceByKey[key]
       server.memoryHistory = memoryHistoryByKey[key] || []
+      let sites = JSON.parse(server.sitesJson)
+      for (let site of sites) {
+        if (!site.backend) continue
+        let backendKey = "docker:" + site.backend.containerId
+        activeKeys[backendKey] = true
+        site.memoryBytes = resourceByKey[backendKey]
+        site.memoryHistory = memoryHistoryByKey[backendKey]
+      }
+      server.sitesJson = JSON.stringify(sites)
       nextServers.push(server)
     }
     var nextResources = {}
@@ -109,7 +123,7 @@ Item {
     if (!arraysEqual(warnings, nextWarnings)) warnings = nextWarnings
     var listeners = nativeDiscovery.listenerCount
     var candidates = nativeDiscovery.candidateCount + (includeDocker ? dockerDiscovery.candidateCount : 0)
-    var browserReady = nextServers.filter(function(server) { return !!server.localUrl }).length
+    var browserReady = nextServers.filter(function(server) { return !!server.localUrl || server.sitesJson !== "[]" }).length
     scanSummary = listeners + " owned listener" + (listeners === 1 ? "" : "s")
       + " · " + candidates + " candidate" + (candidates === 1 ? "" : "s")
       + " · " + browserReady + " browser-ready"
@@ -130,8 +144,9 @@ Item {
     var keys = []
     var missingNative = false
     var missingDocker = false
-    for (let i = 0; i < serverModel.count; i++) {
-      let server = serverModel.get(i)
+    var rows = []
+    for (let i = 0; i < serverModel.count; i++) rows.push(serverModel.get(i))
+    for (let server of Servers.targets(rows)) {
       let key = Sources.key(server)
       keys.push(key)
       if (server.source === "docker") {
@@ -213,7 +228,7 @@ Item {
   function startAction(action, server) {
     actionName = action
     actionServerId = String(server.serverId || server.id || "")
-    actionServerLabel = server.name + " (:" + server.port + ")"
+    actionServerLabel = server.siteLink ? server.name : server.name + " (:" + server.port + ")"
     actionSourceKey = Sources.key(server)
     if (server.source === "docker" && server.containerId) {
       if (action === "force-stop") action = "stop"

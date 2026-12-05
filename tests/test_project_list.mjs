@@ -62,3 +62,20 @@ test("entry synchronization handles discovery churn and grouping changes", () =>
   ListModelSync.sync(model, [], "entryId", ProjectList.entriesEqual)
   assert.equal(model.count, 0)
 })
+
+test("site link entries mark only the last consecutive site under a proxy", () => {
+  const rows = [
+    { serverId: "proxy", projectRoot: "/work/stack", port: 80 },
+    { serverId: "proxy:site:cms.localhost", projectRoot: "/work/stack", port: 80, siteLink: true },
+    { serverId: "proxy:site:www.localhost", projectRoot: "/work/stack", port: 80, siteLink: true },
+    { serverId: "api", projectRoot: "/work/stack", port: 3000 },
+  ].map(Servers.normalizeServer)
+  const entries = plain(ProjectList.entriesFor(rows, Servers.projectGroups(rows), true, {}))
+  assert.deepEqual(entries.map(entry => [entry.entryId, entry.siteLink, entry.lastSite]), [
+    ["project:/work/stack", false, false],
+    ["server:proxy", false, false],
+    ["server:proxy:site:cms.localhost", true, false],
+    ["server:proxy:site:www.localhost", true, true],
+    ["server:api", false, false],
+  ])
+})

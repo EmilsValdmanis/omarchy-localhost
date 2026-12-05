@@ -1,6 +1,7 @@
 import QtQuick
 import "Diagnostics.js" as Diagnostics
 import "Discovery.js" as Discovery
+import "Network.js" as Network
 import "Ports.js" as Ports
 
 Item {
@@ -31,6 +32,10 @@ Item {
   property var pendingContexts: []
   property var pendingSchemes: ({})
   property var probeTransferMap: []
+  property string inventorySignature: ""
+  property var siteCache: ({})
+  property var pendingProxyIds: []
+  property int siteRetryOffset: 0
 
   signal resultsChanged()
 
@@ -59,6 +64,11 @@ Item {
     pendingListeners = source === "docker" ? [] : Discovery.parseSs(raw)
     var dockerResult = source === "docker" ? Discovery.classifyDockerPorts(raw, ignored, alwaysInclude)
       : { contexts: [], diagnostics: [], truncated: false }
+    if (source === "docker") {
+      let signature = dockerResult.runningIds.sort().join(",")
+      if (signature !== inventorySignature) siteCache = {}
+      inventorySignature = signature
+    }
     pendingContexts = dockerResult.contexts
     pendingDiagnostics = dockerResult.diagnostics
     if (dockerResult.truncated) addWarning("Docker discovery is incomplete: published ports exceed the discovery limit")
@@ -95,6 +105,56 @@ Item {
       pendingDiagnostics = classified.diagnostics
     }
     candidateCount = pendingContexts.length
+    if (source === "docker") resolveProxySites()
+    else prepareProbes()
+  }
+
+  function resolveProxySites() {
+    var nextCache = {}
+    var missing = new Set()
+    var now = Date.now()
+    for (let context of pendingContexts) {
+      let id = context.containerId
+      let previous = siteCache[id]
+      if (previous) nextCache[id] = previous
+      if (!previous || previous.expiresAt <= now || scanReason !== "") missing.add(id)
+    }
+    siteCache = nextCache
+    var ids = Array.from(missing)
+    if (ids.length > 1) {
+      let shift = siteRetryOffset++ % ids.length
+      ids = ids.slice(shift).concat(ids.slice(0, shift))
+    }
+    pendingProxyIds = ids
+    if (pendingProxyIds.length)
+      siteProcess.start(["python3", helperPath, "discover-sites", "--containers", pendingProxyIds.join(",")])
+    else prepareProbes()
+  }
+
+  function cacheProxySites(raw) {
+    var parsed = null
+    try { parsed = JSON.parse(raw) } catch (exception) {}
+    var nextCache = Object.assign({}, siteCache)
+    for (let id of pendingProxyIds) {
+      if (parsed && typeof parsed === "object" && Object.prototype.hasOwnProperty.call(parsed, id))
+        nextCache[id] = { sites: parsed[id] || {}, expiresAt: Date.now() + 60000 }
+      else if (nextCache[id]) {
+        let links = {}
+        for (let port in nextCache[id].sites)
+          links[port] = nextCache[id].sites[port].map(function(site) { return site.host || site })
+        nextCache[id] = { sites: links, expiresAt: 0 }
+      }
+    }
+    siteCache = nextCache
+    prepareProbes()
+  }
+
+  function prepareProbes() {
+    if (source === "docker") {
+      let sites = {}
+      for (let id in siteCache) sites[id] = siteCache[id].sites
+      pendingContexts = pendingContexts.concat(Discovery.proxySiteContexts(pendingContexts, sites))
+    }
     var nextCache = {}
     for (let c = 0; c < pendingContexts.length; c++) {
       let key = Discovery.probeCacheKey(pendingContexts[c])
@@ -123,6 +183,11 @@ Item {
         "--output", "/dev/null", "--write-out", "%{urlnum}\\t%{http_code}\\n")
       if (probe.target === "*") args.push("--request", "OPTIONS", "--request-target", "*")
       else if (probe.target === "/") args.push("--head")
+      if (probe.context.siteHost) {
+        let listener = probe.context.listener
+        let address = Network.urlHost(Network.probeHost(listener.addresses))
+        args.push("--connect-to", probe.context.siteHost + ":" + listener.port + ":" + address + ":" + listener.port)
+      }
       // Only the HTTP status matters, even if a health endpoint serves a large body.
       args.push("--max-filesize", "8192", "--url", Discovery.probeUrl(probe))
     }
@@ -142,7 +207,10 @@ Item {
       // Keep the confirmed protocol even if a later fallback command fails to start.
       if (Discovery.browserResponse(statuses[i])) pendingSchemes[Discovery.contextId(probe.context)] = probe.scheme
       if (result.retry) retry.push(result.retry)
-      else if (result.scheme) nextCache[key] = Object.assign(result, { expiresAt: now + 60000 })
+      else if (result.scheme) {
+        pendingSchemes[Discovery.contextId(probe.context)] = result.scheme
+        nextCache[key] = Object.assign(result, { expiresAt: now + 60000 })
+      }
       else {
         let attempts = Number((nextCache[key] && nextCache[key].attempts) || 0) + 1
         nextCache[key] = { scheme: "", attempts: attempts, expiresAt: now + (attempts === 1 ? 3000 : 15000) }
@@ -156,13 +224,23 @@ Item {
   function applyCandidates() {
     var ready = []
     var details = pendingDiagnostics.slice()
+    var sitesByParent = {}
+    for (let site of pendingContexts) {
+      let scheme = site.parentId ? pendingSchemes[site.id] : ""
+      if (!scheme) continue
+      if (!sitesByParent[site.parentId]) sitesByParent[site.parentId] = []
+      sitesByParent[site.parentId].push({ host: site.siteHost, url: Discovery.siteUrl(site, scheme), backend: site.backend })
+    }
     var previousIds = new Set(readyContexts.map(function(entry) { return Discovery.contextId(entry.context) }))
     for (let i = 0; i < pendingContexts.length; i++) {
       let context = pendingContexts[i]
+      if (context.parentId) continue
       let id = Discovery.contextId(context)
       let scheme = pendingSchemes[id] || ""
+      context.sites = sitesByParent[id] || []
       context.probeTarget = probeCache[Discovery.probeCacheKey(context)]?.target || "/"
-      if (scheme || (context.process.cwdDeleted && previousIds.has(id))) ready.push({ context: context, scheme: scheme })
+      if (scheme || context.sites.length || (context.process.cwdDeleted && previousIds.has(id)))
+        ready.push({ context: context, scheme: scheme })
       else details.push({ port: context.listener.port,
         process: String(context.listener.process || context.displayName || "unknown"),
         reason: Diagnostics.REASONS.noResponse })
@@ -223,6 +301,13 @@ Item {
       if (!root.discoveryEnabled) { root.finishScan(); return }
       if (exitCode !== 0 && !output) root.addWarning(errorOutput || "Process metadata is unavailable")
       root.cacheMetadata(output, errorOutput)
+    }
+  }
+  CommandProcess {
+    id: siteProcess
+    onCompleted: function(exitCode) {
+      if (root.discoveryEnabled) root.cacheProxySites(exitCode === 0 ? output : "")
+      else root.finishScan()
     }
   }
   CommandProcess {

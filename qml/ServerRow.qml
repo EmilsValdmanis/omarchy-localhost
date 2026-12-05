@@ -8,22 +8,35 @@ import qs.Ui
 import "Frameworks.js" as Frameworks
 import "Memory.js" as Memory
 
-CursorSurface {
+Item {
   id: row
   required property int index
   required property var server
   property bool selected: false
+  property bool lastSite: false
+  property color foreground: Theme.Color.foreground
   property color memoryColor: Theme.Color.accent
   readonly property color dim: Qt.darker(foreground, 1.4)
-  readonly property string frameworkIcon: Frameworks.frameworkIcon(server.frameworkId)
+  readonly property color guideColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.22)
+  readonly property int guideThickness: Math.max(1, Style.spacing.hairline)
+  readonly property string frameworkIcon: server.siteLink && !server.containerId
+    ? "\uf0ac" : Frameworks.frameworkIcon(server.frameworkId)
   readonly property string detail: server.projectPath && server.projectPath !== "." ? server.projectPath : ""
   readonly property var memoryHistory: Memory.parseMemoryHistory(server.memoryHistoryJson)
 
   signal rowSelected()
   signal openRequested()
 
-  hasCursor: selected
-  implicitHeight: Math.max(labels.implicitHeight, Style.space(28)) + Style.space(14)
+  implicitHeight: Math.max(Style.font.body + Style.font.caption + Style.space(6), Style.space(28)) + Style.space(14)
+
+  CursorSurface {
+    id: highlight
+    objectName: "serverRowHighlight"
+    anchors.fill: parent
+    anchors.leftMargin: row.server.siteLink ? Style.space(29) : 0
+    foreground: row.foreground
+    hasCursor: row.selected
+  }
 
   HoverHandler { cursorShape: Qt.PointingHandCursor }
   TapHandler {
@@ -31,9 +44,28 @@ CursorSurface {
     onDoubleTapped: row.openRequested()
   }
 
+  Rectangle {
+    visible: row.server.siteLink
+    x: Style.space(19)
+    y: -Style.space(2)
+    width: row.guideThickness
+    height: (row.lastSite ? Math.round(row.height / 2) : row.height) - y
+    color: row.guideColor
+  }
+
+  Rectangle {
+    objectName: "proxySiteConnector"
+    visible: row.server.siteLink
+    x: Style.space(19) + row.guideThickness
+    y: Math.round(row.height / 2)
+    width: Math.max(0, highlight.x - x)
+    height: row.guideThickness
+    color: row.guideColor
+  }
+
   RowLayout {
     anchors.fill: parent
-    anchors.leftMargin: Style.space(8)
+    anchors.leftMargin: Style.space(row.server.siteLink ? 32 : 8)
     anchors.rightMargin: Style.space(6)
     spacing: Style.space(9)
 
@@ -141,6 +173,7 @@ CursorSurface {
     }
 
     Item {
+      visible: !row.server.siteLink || !!row.server.containerId
       Layout.preferredWidth: Style.space(62)
       Layout.preferredHeight: Style.space(20)
 
@@ -161,6 +194,7 @@ CursorSurface {
 
     Text {
       objectName: "serverMemory"
+      visible: !row.server.siteLink || !!row.server.containerId
       Layout.preferredWidth: Style.space(66)
       textFormat: Text.PlainText
       text: Memory.formatMemory(row.server.memoryBytes)
