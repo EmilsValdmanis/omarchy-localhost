@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
-import tomllib
+import stat
 
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_ANCESTORS = 24
@@ -49,28 +49,45 @@ def worktree_metadata(directory: Path) -> tuple[str, str]:
     return str(repository), branch
 
 
+def read_manifest(path: Path) -> dict:
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_MANIFEST_BYTES:
+            return {}
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_MANIFEST_BYTES + 1)
+        if len(raw) > MAX_MANIFEST_BYTES:
+            return {}
+        if path.suffix == ".toml":
+            import tomllib
+
+            value = tomllib.loads(raw.decode())
+        else:
+            value = json.loads(raw)
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
 class ProjectInspector:
     """One cache per discovery batch, shared by processes and Compose projects."""
 
     def __init__(self):
         self.projects: dict[str, dict] = {}
-        self.manifests: dict[Path, dict] = {}
+        self.directories: dict[Path, tuple[dict, dict, bool, Path | None]] = {}
         self.worktrees: dict[Path, tuple[str, str]] = {}
 
-    def manifest(self, path: Path) -> dict:
-        if path not in self.manifests:
-            try:
-                if not path.is_file() or path.stat().st_size > MAX_MANIFEST_BYTES:
-                    raise ValueError("not a small manifest")
-                with path.open("rb") as stream:
-                    raw = stream.read(MAX_MANIFEST_BYTES + 1)
-                if len(raw) > MAX_MANIFEST_BYTES:
-                    raise ValueError("manifest grew while reading")
-                value = tomllib.loads(raw.decode()) if path.suffix == ".toml" else json.loads(raw)
-                self.manifests[path] = value if isinstance(value, dict) else {}
-            except (OSError, ValueError, RecursionError):
-                self.manifests[path] = {}
-        return self.manifests[path]
+    def directory_metadata(self, parent: Path) -> tuple[dict, dict, bool, Path | None]:
+        if parent not in self.directories:
+            package = read_manifest(parent / "package.json")
+            python = read_manifest(parent / "pyproject.toml")
+            workspace = ((parent / "pnpm-workspace.yaml").is_file()
+                         or bool(package.get("workspaces"))
+                         or (parent / "lerna.json").is_file()
+                         or read_manifest(parent / "Cargo.toml").get("workspace") is not None
+                         or (parent / "go.work").is_file())
+            self.directories[parent] = package, python, workspace, git_directory(parent)
+        return self.directories[parent]
 
     def inspect(self, cwd: str) -> dict:
         if not cwd or not Path(cwd).is_absolute():
@@ -94,18 +111,12 @@ class ProjectInspector:
         for depth, parent in enumerate((directory, *directory.parents)):
             if depth >= MAX_ANCESTORS or parent == Path(parent.anchor):
                 break
-            node_manifest = self.manifest(parent / "package.json")
-            py_manifest = self.manifest(parent / "pyproject.toml")
+            node_manifest, py_manifest, is_workspace, git = self.directory_metadata(parent)
             if package_dir is None and (node_manifest or py_manifest):
                 package_dir, package, python = parent, node_manifest, py_manifest
-            if ((parent / "pnpm-workspace.yaml").is_file()
-                    or node_manifest.get("workspaces")
-                    or (parent / "lerna.json").is_file()
-                    or self.manifest(parent / "Cargo.toml").get("workspace") is not None
-                    or (parent / "go.work").is_file()):
+            if is_workspace:
                 workspace = parent
             # Git worktrees use a .git file. Nested repositories are boundaries.
-            git = git_directory(parent)
             if git is not None:
                 repository = parent
                 break

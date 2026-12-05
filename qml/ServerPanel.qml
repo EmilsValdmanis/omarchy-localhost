@@ -110,7 +110,9 @@ Item {
   readonly property int listHeight: Math.min(serverList.contentHeight, Style.space(450))
   readonly property bool hasDiagnostics: scanError !== "" || warnings.length > 0
   readonly property bool resultsFiltered: hasResultFilter()
-  readonly property var memoryStats: summarizeMemory()
+  // Sample the completed model revision. A binding to individual ListModel
+  // roles would rebuild the whole memory bar for every row in the batch.
+  property var memoryStats: Memory.memoryBreakdown([], {})
   readonly property color otherMemoryColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.32)
   readonly property color freeMemoryColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
 
@@ -144,9 +146,7 @@ Item {
   }
 
   function summarizeMemory() {
-    var currentRevision = revision
-    var rows = []
-    if (servers) for (let index = 0; index < servers.count; index++) rows.push(servers.get(index))
+    var rows = Servers.modelRows(servers)
     var stats = Memory.memoryBreakdown(Servers.targets(rows), systemMemory)
     var activeGroups = Servers.projectGroups(rows)
     for (let project of stats.projects) {
@@ -180,21 +180,17 @@ Item {
     var previousHeader = selectedProjectRoot !== ""
     var needle = query.trim().toLowerCase()
     var filtered = []
-    var activeServers = []
+    var activeServers = Servers.modelRows(servers)
     var childRows = new Map()
-    if (servers) {
-      for (let index = 0; index < servers.count; index++) {
-        let server = servers.get(index)
-        activeServers.push(server)
-        if (!Servers.matchesServerFilter(server, portFilter)) continue
-        let matches = Servers.matchesSearch(server, needle, portFilter)
-        let links = Servers.siteRows(server).filter(function(site) {
-          return Servers.matchesSearch(site, matches ? "" : needle, portFilter)
-        })
-        if (matches || links.length) {
-          filtered.push(server)
-          childRows.set(server.serverId, links)
-        }
+    for (let server of activeServers) {
+      if (!Servers.matchesServerFilter(server, portFilter)) continue
+      let matches = Servers.matchesSearch(server, needle, portFilter)
+      let links = Servers.siteRows(server).filter(function(site) {
+        return Servers.matchesSearch(site, matches ? "" : needle, portFilter)
+      })
+      if (matches || links.length) {
+        filtered.push(server)
+        childRows.set(server.serverId, links)
       }
     }
     filtered.sort(function(a, b) { return Servers.compareServers(a, b, root.groupByProject) })
@@ -241,7 +237,7 @@ Item {
 
   function selectionEntryIndex() {
     var currentEntries = entryRevision
-    var server = selectedServer()
+    var server = selectedIndex >= 0 && selectedIndex < filteredModel.count ? filteredModel.get(selectedIndex) : null
     var id = selectedProjectRoot ? "project:" + selectedProjectRoot : (server ? "server:" + server.serverId : "")
     for (let i = 0; i < projectModel.count; i++)
       if (projectModel.get(i).entryId === id) return i
@@ -664,8 +660,14 @@ Item {
     }
   }
 
-  onRevisionChanged: Qt.callLater(rebuildFilteredModel)
-  onServersChanged: Qt.callLater(rebuildFilteredModel)
+  function updateServerViews() {
+    memoryStats = summarizeMemory()
+    Qt.callLater(rebuildFilteredModel)
+  }
+
+  onRevisionChanged: updateServerViews()
+  onServersChanged: updateServerViews()
+  onSystemMemoryChanged: memoryStats = summarizeMemory()
   onPanelActiveChanged: { showActionHint = false; if (!panelActive) { portFilterDropdown.close() }; pendingVimPrefix = ""; projectStopSelected = false; if (panelActive) Qt.callLater(rebuildFilteredModel) }
   onSearchModeChanged: { showActionHint = false; pendingVimPrefix = ""; projectStopSelected = false }
   onSelectedProjectRootChanged: projectStopSelected = false

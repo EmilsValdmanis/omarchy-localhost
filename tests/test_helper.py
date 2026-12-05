@@ -613,6 +613,29 @@ class DockerDiscoveryTests(unittest.TestCase):
 
 
 class CaddyDiscoveryTests(unittest.TestCase):
+    def test_proxies_share_inventory_within_each_scan(self):
+        proxy_ids = ["a" * 64, "b" * 64]
+        app_id = "c" * 64
+        proxies = "\n".join(json.dumps([proxy, "caddy", ["run"], "/proxy", {}]) for proxy in proxy_ids)
+        endpoints = "\n".join(
+            json.dumps([container, name, True, {"network": {"Aliases": [name]}}, "", ""])
+            for container, name in zip([*proxy_ids, app_id], ["proxy-a", "proxy-b", "backend"])
+        )
+        adapted = json.dumps({"apps": {"http": {"servers": {"web": {
+            "listen": [":80"], "routes": [{"match": [{"host": ["app.localhost"]}],
+                "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "backend:3000"}]}]}],
+        }}}}})
+        scan = [proxies, adapted, " ".join([*proxy_ids, app_id]), endpoints, adapted]
+        with mock.patch.object(helper, "bounded_output", side_effect=[
+            (0, output.encode(), b"", False) for output in scan * 2
+        ]) as docker:
+            for _ in range(2):
+                result = helper.discover_sites(proxy_ids)
+                self.assertEqual([result[proxy][80][0]["backend"]["containerId"] for proxy in proxy_ids],
+                                 [app_id[:12], app_id[:12]])
+        self.assertEqual([call.args[0][1] for call in docker.call_args_list],
+                         ["inspect", "exec", "ps", "inspect", "exec"] * 2)
+
     def test_reads_caddyfile_sites_and_ignores_other_containers(self):
         proxy_id = "a" * 64
         worker_id = "b" * 64
@@ -647,9 +670,11 @@ class CaddyDiscoveryTests(unittest.TestCase):
         self.assertEqual(command[-1], "/etc/Caddyfile")
 
     def test_caddy_adapt_script_parses_and_scans_non_pid1_processes(self):
-        checked = subprocess.run(["/bin/sh", "-n", "-c", helper.proxy_sites.CADDY_ADAPT_SCRIPT], capture_output=True, text=True)
+        from proxy_sites import CADDY_ADAPT_SCRIPT
+
+        checked = subprocess.run(["/bin/sh", "-n", "-c", CADDY_ADAPT_SCRIPT], capture_output=True, text=True)
         self.assertEqual(checked.returncode, 0, checked.stderr)
-        self.assertIn("/proc/[0-9]*", helper.proxy_sites.CADDY_ADAPT_SCRIPT)
+        self.assertIn("/proc/[0-9]*", CADDY_ADAPT_SCRIPT)
 
 
 class DockerActionTests(unittest.TestCase):

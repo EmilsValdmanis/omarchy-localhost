@@ -53,8 +53,9 @@ function normalizeServer(server) {
 }
 
 function siteRows(server) {
+  if (!server.sitesJson || server.sitesJson === "[]") return []
   var sites
-  try { sites = JSON.parse(server.sitesJson || "[]") } catch (exception) { return [] }
+  try { sites = JSON.parse(server.sitesJson) } catch (exception) { return [] }
   if (!Array.isArray(sites)) return []
   return sites.map(function(site) {
     return {
@@ -75,6 +76,12 @@ function siteRows(server) {
       localUrl: site.url
     }
   })
+}
+
+function modelRows(model) {
+  var rows = []
+  if (model) for (var index = 0; index < model.count; index++) rows.push(model.get(index))
+  return rows
 }
 
 function targets(rows, projectOnly) {

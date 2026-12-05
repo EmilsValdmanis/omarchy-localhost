@@ -95,6 +95,33 @@ var PROJECT_FRAMEWORKS = [
   ["fastapi", "FastAPI", "fastapi"], ["django", "Django", "django"], ["flask", "Flask", "flask"]
 ]
 
+// Build the lookup on first classification. Row delegates only need the icons.
+var rulesByToken
+
+function commandRule(tokens) {
+  if (!rulesByToken) {
+    rulesByToken = Object.create(null)
+    for (var i = 0; i < FRAMEWORK_RULES.length; i++) {
+      var words = FRAMEWORK_RULES[i][0].replace(/\.js$/, "").split(" ")
+      if (!rulesByToken[words[0]]) rulesByToken[words[0]] = []
+      rulesByToken[words[0]].push({ words: words, priority: i })
+    }
+  }
+  var best = FRAMEWORK_RULES.length
+  for (var j = 0; j < tokens.length; j++) {
+    var candidates = rulesByToken[tokens[j]]
+    if (!candidates) continue
+    for (var candidate of candidates) {
+      if (candidate.priority >= best) break
+      if (candidate.words.every(function(word, offset) { return tokens[j + offset] === word })) {
+        best = candidate.priority
+        break
+      }
+    }
+  }
+  return FRAMEWORK_RULES[best]
+}
+
 function frameworkFor(command, project, argv) {
   var args = argv && argv.length ? argv : commandTokens(command)
   var tokens = args.map(function(arg, index) {
@@ -104,21 +131,10 @@ function frameworkFor(command, project, argv) {
     if (/^--?[^=]+$/.test(previous) && ["-m", "--", "--watch"].indexOf(previous) === -1) return ""
     return (arg.charAt(0) === "-" ? arg : Paths.basename(arg)).toLowerCase().replace(/\.(?:m?js|cjs)$/, "")
   })
-  var result = null
-  var generic = true
-  for (var i = 0; i < FRAMEWORK_RULES.length && !result; i++) {
-    var rule = FRAMEWORK_RULES[i]
-    var parts = rule[0].replace(/\.js$/, "").split(" ")
-    for (var j = 0; j <= tokens.length - parts.length; j++) {
-      if (parts.every(function(part, offset) { return tokens[j + offset] === part })) {
-        result = { name: rule[1], id: rule[2] }
-        generic = rule[3] === true
-        break
-      }
-    }
-  }
-  if (generic) {
-    var dependencies = project && Array.isArray(project.dependencies) ? project.dependencies : []
+  var rule = commandRule(tokens)
+  var result = rule ? { name: rule[1], id: rule[2] } : null
+  var dependencies = project && Array.isArray(project.dependencies) ? project.dependencies : []
+  if ((!rule || rule[3]) && dependencies.length) {
     var python = tokens.some(function(token) { return /^(?:python[\d.]*|uvicorn|gunicorn|hypercorn|flask|django)$/.test(token) })
     var javascript = tokens.some(function(token) { return /^(?:node|nodejs|bun|deno|vite|tsx|ts-node|npm|pnpm|yarn)$/.test(token) })
     for (var k = 0; k < PROJECT_FRAMEWORKS.length; k++) {

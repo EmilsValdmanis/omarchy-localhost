@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from proxy_sites import backend_for, apache_pairs, extract, nginx_pairs, routes, traefik_options, traefik_pairs
+from proxy_sites import backend_for, apache_pairs, endpoint_aliases, extract, nginx_pairs, routes, traefik_options, traefik_pairs
 
 
 class ProxySitesTests(unittest.TestCase):
@@ -16,13 +16,16 @@ class ProxySitesTests(unittest.TestCase):
         upstreams = [{"dial": "cms:3000"}]
         nested = [{"handle": [{"handler": "subroute", "routes": [{"match": [{"path": ["/admin"]}],
                    "handle": [{"handler": "reverse_proxy", "upstreams": upstreams}]}]}]}]
-        self.assertEqual(backend_for(nested, proxy, endpoints),
+        def backend():
+            return backend_for(nested, proxy, endpoints, endpoint_aliases(endpoints[proxy][1], endpoints))
+
+        self.assertEqual(backend(),
                          {"name": "cms-1", "containerId": app[:12], "sameProject": True})
         upstreams.append({"dial": "missing:3000"})
-        self.assertIsNone(backend_for(nested, proxy, endpoints))
+        self.assertIsNone(backend())
         upstreams.pop()
         endpoints[other][1]["stack"] = {"Aliases": ["cms"]}
-        self.assertIsNone(backend_for(nested, proxy, endpoints))
+        self.assertIsNone(backend())
 
     def test_nginx_dump_with_included_virtual_hosts(self):
         dump = """events {} http { include conf.d/*.conf; }

@@ -2369,6 +2369,26 @@ ShellRoot {
         equal(panel.memoryStats.projects[0].label, "fixtures")
       }
 
+      function test_memory_summary_updates_once_per_published_sample() {
+        var rows = fixtures(8)
+        Servers.syncServerModel(servers, rows)
+        panel.revision++
+        var changes = 0
+        function countChange() { changes++ }
+        panel.memoryStatsChanged.connect(countChange)
+        try {
+          for (let row of rows) row.memoryBytes = 1024
+          Servers.syncServerModel(servers, rows)
+          panel.revision++
+          equal(changes, 1)
+          equal(panel.memoryStats.serverBytes, 8192)
+          panel.systemMemory = { totalBytes: 32768, availableBytes: 4096 }
+          equal(panel.memoryStats.otherBytes, 20480)
+        } finally {
+          panel.memoryStatsChanged.disconnect(countChange)
+        }
+      }
+
       function test_memory_summary_and_row_label() {
         Servers.syncServerModel(servers, fixtures(2))
         panel.revision++

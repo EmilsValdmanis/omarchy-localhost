@@ -11,8 +11,16 @@ test("stable scans use linear reads and never mutate the model", () => {
   const first = model.rows[0]
   assert.equal(Servers.syncServerModel(model, rows), false)
   assert.equal(model.writes, 0)
-  assert.ok(model.reads <= rows.length * 3)
+  assert.ok(model.reads <= rows.length * 2)
   assert.equal(model.rows[0], first)
+})
+
+test("reordering searches local keys rather than repeatedly reading the model", () => {
+  const rows = Array.from({ length: 300 }, (_, i) => ({ serverId: String(i) }))
+  const model = listModel(rows.map(Servers.normalizeServer))
+  assert.equal(Servers.syncServerModel(model, rows.slice().reverse()), true)
+  assert.ok(model.reads <= rows.length * 2)
+  assert.deepEqual(model.rows.map(row => row.serverId), rows.map(row => row.serverId).reverse())
 })
 
 test("sync handles insertions, removals, reordering, edits and duplicate IDs", () => {
