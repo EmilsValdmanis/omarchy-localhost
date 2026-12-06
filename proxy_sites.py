@@ -1,10 +1,12 @@
 """Extract concrete hostname routes from local Docker proxies."""
 
+from io import BytesIO
 import json
 from pathlib import Path
 import re
 import shlex
 import subprocess
+import tarfile
 from urllib.parse import urlsplit
 
 PROXY_HOST_RE = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:localhost|ddev\.site)")
@@ -13,47 +15,22 @@ TRAEFIK_ENTRYPOINT_RE = re.compile(r"--entrypoints\.([^.]+)\.address")
 TRAEFIK_ROUTER_RULE_RE = re.compile(r"traefik\.http\.routers\.[^.]+\.rule")
 TRAEFIK_HOST_RE = re.compile(r"""Host\(\s*([`"])([\w.-]+)\1\s*\)""")
 APACHE_SINGLE_VHOST_RE = re.compile(r"^\S+:([0-9]+)\s+(\S+)\s+\(", re.MULTILINE)
-# Use Caddy's startup environment, which can include values set by an entrypoint.
-CADDY_ADAPT_SCRIPT = """
-caddy_proc=
-for proc in /proc/1 /proc/[0-9]*; do
-    case "$(readlink "$proc/exe" 2>/dev/null)" in
-        */caddy) caddy_proc=$proc; break ;;
-    esac
-done
-[ -n "$caddy_proc" ] || exit 1
-exec xargs -0 -x -s 65536 /bin/sh -c '
-    exe=$1
-    config=$2
-    shift 2
-    exec env -i -- "$@" "$exe" adapt --config "$config" --adapter caddyfile
-' sh "$caddy_proc/exe" "$1" <"$caddy_proc/environ"
-"""
+CADDY_AUTOSAVE_PATH = "/config/caddy/autosave.json"
 
-def caddy_config_path(command: list[str]) -> str:
-    # Docker records both direct commands and entrypoints that exec caddy run.
-    for index, (binary, verb) in enumerate(zip(command, command[1:])):
-        if Path(binary).name == "caddy" and verb == "run":
-            options = command[index + 2:]
-            break
-    else:
-        return ""
-    if "--resume" in options:
-        return ""
-    config, adapter = "Caddyfile", "caddyfile"
-    index = 0
-    while index < len(options):
-        flag, has_value, value = options[index].partition("=")
-        if flag in ("--config", "-c", "--adapter", "-a"):
-            if not has_value:
-                index += 1
-                value = options[index] if index < len(options) else ""
-            if flag in ("--config", "-c"):
-                config = value
-            else:
-                adapter = value
-        index += 1
-    return config if adapter == "caddyfile" and config != "-" else ""
+
+def read_caddy_config(container, run):
+    # Read the persisted config as data. Docker exec cannot inherit a running
+    # process's dropped privileges, so discovery must not launch Caddy again.
+    data = run(["docker", "cp", f"{container}:{CADDY_AUTOSAVE_PATH}", "-"], binary=True)
+    try:
+        with tarfile.open(fileobj=BytesIO(data), mode="r:") as archive:
+            member = archive.next()
+            if (member is None or member.name != "autosave.json" or member.type != tarfile.REGTYPE
+                    or member.sparse is not None or not 0 < member.size <= len(data)):
+                raise ValueError("Invalid Caddy config archive")
+            return archive.extractfile(member).read().decode("utf-8")
+    except tarfile.TarError as error:
+        raise ValueError("Invalid Caddy config archive") from error
 
 
 def routes(pairs):
@@ -436,10 +413,9 @@ def caddy_sites(config, container, run):
 
 
 def extract(container, command, name, ports, run):
-    config = caddy_config_path(command)
-    if config:
-        adapted = run(["docker", "exec", container, "/bin/sh", "-c", CADDY_ADAPT_SCRIPT, "sh", config])
-        return caddy_sites(adapted, container, run)
+    # Docker records both direct commands and entrypoints that exec caddy run.
+    if any(Path(binary).name == "caddy" and verb == "run" for binary, verb in zip(command, command[1:])):
+        return caddy_sites(read_caddy_config(container, run), container, run)
     binaries = {Path(arg).name for arg in command if not arg.startswith("-")}
     execute = ["docker", "exec", container]
     if name == "/ddev-router":

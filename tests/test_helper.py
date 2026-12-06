@@ -8,6 +8,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -613,6 +614,16 @@ class DockerDiscoveryTests(unittest.TestCase):
 
 
 class CaddyDiscoveryTests(unittest.TestCase):
+    @staticmethod
+    def autosave(data, member_type=tarfile.REGTYPE):
+        output = io.BytesIO()
+        with tarfile.open(fileobj=output, mode="w") as archive:
+            member = tarfile.TarInfo("autosave.json")
+            member.type = member_type
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+        return output.getvalue()
+
     def test_proxies_share_inventory_within_each_scan(self):
         proxy_ids = ["a" * 64, "b" * 64]
         app_id = "c" * 64
@@ -621,34 +632,35 @@ class CaddyDiscoveryTests(unittest.TestCase):
             json.dumps([container, name, True, {"network": {"Aliases": [name]}}, "", ""])
             for container, name in zip([*proxy_ids, app_id], ["proxy-a", "proxy-b", "backend"])
         )
-        adapted = json.dumps({"apps": {"http": {"servers": {"web": {
+        config = json.dumps({"apps": {"http": {"servers": {"web": {
             "listen": [":80"], "routes": [{"match": [{"host": ["app.localhost"]}],
                 "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": "backend:3000"}]}]}],
         }}}}})
-        scan = [proxies, adapted, " ".join([*proxy_ids, app_id]), endpoints, adapted]
+        archive = self.autosave(config.encode())
+        scan = [proxies.encode(), archive, " ".join([*proxy_ids, app_id]).encode(), endpoints.encode(), archive]
         with mock.patch.object(helper, "bounded_output", side_effect=[
-            (0, output.encode(), b"", False) for output in scan * 2
+            (0, output, b"", False) for output in scan * 2
         ]) as docker:
             for _ in range(2):
                 result = helper.discover_sites(proxy_ids)
                 self.assertEqual([result[proxy][80][0]["backend"]["containerId"] for proxy in proxy_ids],
                                  [app_id[:12], app_id[:12]])
         self.assertEqual([call.args[0][1] for call in docker.call_args_list],
-                         ["inspect", "exec", "ps", "inspect", "exec"] * 2)
+                         ["inspect", "cp", "ps", "inspect", "cp"] * 2)
 
-    def test_reads_caddyfile_sites_and_ignores_other_containers(self):
+    def test_reads_persisted_sites_without_running_container_commands(self):
         proxy_id = "a" * 64
         worker_id = "b" * 64
         flaky_id = "c" * 64
         inventory = b"\n".join(
             json.dumps([*row, "/container", {}]).encode()
             for row in [
-                [proxy_id, "/entrypoint.sh", ["caddy", "run", "--adapter=caddyfile", "-c", "/etc/Caddyfile"]],
+                [proxy_id, "/entrypoint.sh", ["caddy", "run", "--resume"]],
                 [worker_id, "bundle", ["exec", "rails", "server"]],
                 [flaky_id, "/sbin/docker-init", ["--", "caddy", "run", "-c", "/etc/caddy/Caddyfile"]],
             ]
         )
-        adapted = json.dumps({"apps": {"http": {"servers": {
+        config = json.dumps({"apps": {"http": {"servers": {
             "http": {"listen": [":80"], "routes": [{"match": [
                 {"host": ["WWW.localhost", "cms.localhost", "*.localhost", "public.example", "<img>.localhost"]},
             ]}]},
@@ -656,7 +668,7 @@ class CaddyDiscoveryTests(unittest.TestCase):
         }}}}).encode()
         with mock.patch.object(helper, "bounded_output", side_effect=[
             (0, inventory, b"", False),
-            (0, adapted, b"", False),
+            (0, self.autosave(config), b"", False),
             (1, b"", b"starting", False),
         ]) as docker:
             result = helper.discover_sites([proxy_id[:12], worker_id[:12], flaky_id[:12]])
@@ -664,17 +676,22 @@ class CaddyDiscoveryTests(unittest.TestCase):
             proxy_id[:12]: {80: ["cms.localhost", "www.localhost"], 8443: ["secure.localhost"]},
             worker_id[:12]: {},
         })
-        self.assertEqual(docker.call_count, 3)
-        command = docker.call_args_list[1].args[0]
-        self.assertEqual(command[:5], ["docker", "exec", proxy_id, "/bin/sh", "-c"])
-        self.assertEqual(command[-1], "/etc/Caddyfile")
+        self.assertEqual([call.args[0] for call in docker.call_args_list[1:]], [
+            ["docker", "cp", f"{proxy_id}:/config/caddy/autosave.json", "-"],
+            ["docker", "cp", f"{flaky_id}:/config/caddy/autosave.json", "-"],
+        ])
 
-    def test_caddy_adapt_script_parses_and_scans_non_pid1_processes(self):
-        from proxy_sites import CADDY_ADAPT_SCRIPT
-
-        checked = subprocess.run(["/bin/sh", "-n", "-c", CADDY_ADAPT_SCRIPT], capture_output=True, text=True)
-        self.assertEqual(checked.returncode, 0, checked.stderr)
-        self.assertIn("/proc/[0-9]*", CADDY_ADAPT_SCRIPT)
+    def test_skips_unsupported_autosaves_without_falling_back_to_exec(self):
+        proxy_id = "a" * 64
+        inventory = json.dumps([proxy_id, "caddy", ["run"], "/proxy", {}]).encode()
+        for data, truncated in [(self.autosave(b"{}", tarfile.SYMTYPE), False),
+                                (b"invalid tar", False), (self.autosave(b"{}"), True)]:
+            with self.subTest(truncated=truncated, length=len(data)):
+                with mock.patch.object(helper, "bounded_output", side_effect=[
+                    (0, inventory, b"", False), (0, data, b"", truncated)
+                ]) as docker:
+                    self.assertEqual(helper.discover_sites([proxy_id]), {})
+                self.assertEqual([call.args[0][1] for call in docker.call_args_list], ["inspect", "cp"])
 
 
 class DockerActionTests(unittest.TestCase):

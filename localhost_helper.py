@@ -804,10 +804,10 @@ def discover_sites(container_ids: Sequence[str]) -> dict[str, dict[int, list[str
     deadline = time.monotonic() + 3
     inventory: dict[tuple[str, ...], str] = {}
 
-    def run(argv: Sequence[str]) -> str:
+    def run(argv: Sequence[str], *, binary: bool = False) -> str | bytes:
         # All matching proxies can use the same successful Docker snapshot.
         # Keep config dumps and failures independent.
-        key = tuple(argv) if argv[0] == "docker" and argv[1] in ("ps", "inspect") else None
+        key = tuple(argv) if not binary and argv[0] == "docker" and argv[1] in ("ps", "inspect") else None
         if key in inventory:
             return inventory[key]
         timeout = min(1.5, deadline - time.monotonic())
@@ -816,6 +816,8 @@ def discover_sites(container_ids: Sequence[str]) -> dict[str, dict[int, list[str
         status, data, _, truncated = bounded_output(argv, timeout)
         if status or truncated:
             raise OSError("Proxy inventory unavailable")
+        if binary:
+            return data
         output = data.decode(errors="replace")
         if key is not None:
             inventory[key] = output
