@@ -16,6 +16,7 @@ TRAEFIK_ROUTER_RULE_RE = re.compile(r"traefik\.http\.routers\.[^.]+\.rule")
 TRAEFIK_HOST_RE = re.compile(r"""Host\(\s*([`"])([\w.-]+)\1\s*\)""")
 APACHE_SINGLE_VHOST_RE = re.compile(r"^\S+:([0-9]+)\s+(\S+)\s+\(", re.MULTILINE)
 CADDY_AUTOSAVE_PATH = "/config/caddy/autosave.json"
+MAX_CADDY_ROUTE_ENTRIES = 4096
 
 
 def read_caddy_config(container, run):
@@ -376,10 +377,12 @@ def backend_for(routes, container, endpoints, aliases):
 
 def caddy_sites(config, container, run):
     servers = ((json.loads(config).get("apps") or {}).get("http") or {}).get("servers") or {}
-    routes_by_port = {}
-    pairs = []
+    remaining = MAX_CADDY_ROUTE_ENTRIES
+    groups = []
     for server in servers.values():
         server_routes = server.get("routes", [])
+        if not server_routes:
+            continue
         hosts = [
             name for route in server_routes for matcher in route.get("match", [])
             for name in matcher.get("host", [])
@@ -387,10 +390,13 @@ def caddy_sites(config, container, run):
         ]
         ports = dict.fromkeys(int(match[1]) for address in server.get("listen", [])
                               if (match := TCP_LISTEN_PORT_RE.fullmatch(address)))
-        for port in ports:
-            routes_by_port.setdefault(port, []).extend(server_routes)
-            pairs.extend((port, host) for host in hosts)
-    sites = routes(pairs)
+        # Budget both hostname pairs and route references across the whole config
+        # before expanding either. Repeated hostnames still cost work to process.
+        remaining -= len(ports) * (len(hosts) + len(server_routes))
+        if remaining < 0:
+            return {}
+        groups.append((ports, hosts, server_routes))
+    sites = routes((port, host) for ports, hosts, _ in groups for port in ports for host in hosts)
     if not sites or '"reverse_proxy"' not in config:
         return sites
     try:
@@ -398,6 +404,11 @@ def caddy_sites(config, container, run):
     except (OSError, ValueError, TypeError, KeyError, TimeoutError, subprocess.TimeoutExpired):
         return sites
     aliases = endpoint_aliases(endpoints.get(container, ("", {}, ()))[1], endpoints)
+    routes_by_port = {}
+    for ports, _, server_routes in groups:
+        for port in ports:
+            if port in sites:
+                routes_by_port.setdefault(port, []).extend(server_routes)
     for port, hosts in sites.items():
         for index, host in enumerate(hosts):
             applicable = []

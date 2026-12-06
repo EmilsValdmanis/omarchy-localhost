@@ -50,6 +50,9 @@ Probes use the `omarchy-localhost` user agent.
 - **Proxy sites** — Localhost lists concrete local hostnames under each Docker proxy’s published port.
   For Caddy, it reads `*.localhost` routes from the last persisted configuration at
   `/config/caddy/autosave.json` in the container. Site discovery requires that file.
+  Localhost skips site discovery for a Caddy container if its top-level routes and
+  local hostnames, counted once per distinct listening port on each server, exceed
+  4,096 entries in total.
   Localhost also reads Nginx server blocks from `nginx -T` (including virtual-host
   files) and Apache names and aliases from `httpd -S` or `apache2ctl -S`.
   Traefik discovery uses literal router `Host` rules from its local Docker provider.

@@ -1,10 +1,29 @@
 import json
 import unittest
+from unittest import mock
 
+import proxy_sites
 from proxy_sites import backend_for, apache_pairs, endpoint_aliases, extract, nginx_pairs, routes, traefik_options, traefik_pairs
 
 
 class ProxySitesTests(unittest.TestCase):
+    def test_caddy_checks_total_expansion_before_building_sites(self):
+        config = json.dumps({"apps": {"http": {"servers": {
+            "app": {"listen": [":80", "[::]:80", ":443"], "routes": [
+                {"match": [{"host": ["app.localhost", "app.localhost"]}]},
+            ]},
+            "fallback": {"listen": [":80"], "routes": [{}]},
+        }}}})
+        # Two distinct ports each get two host entries and one route.
+        # The second server contributes one more route on port 80.
+        with mock.patch.object(proxy_sites, "MAX_CADDY_ROUTE_ENTRIES", 7):
+            self.assertEqual(proxy_sites.caddy_sites(config, "proxy", self.fail),
+                             {80: ["app.localhost"], 443: ["app.localhost"]})
+        with mock.patch.object(proxy_sites, "MAX_CADDY_ROUTE_ENTRIES", 6), \
+                mock.patch.object(proxy_sites, "routes") as build_sites:
+            self.assertEqual(proxy_sites.caddy_sites(config, "proxy", self.fail), {})
+            build_sites.assert_not_called()
+
     def test_nested_caddy_upstream_requires_unique_shared_network_identity(self):
         proxy, app, other = ("a" * 64, "b" * 64, "c" * 64)
         project = ("stack", "/work/stack")
