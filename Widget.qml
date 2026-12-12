@@ -333,6 +333,7 @@ BarWidget {
         if (radar.stopProject(projectRoot))
           root.showNotice("Stopping all servers in " + Paths.basename(projectRoot) + "…", false)
       }
+      onProjectStopCanceled: function(message) { root.showNotice(message, true) }
       onForceStopRequested: function(server) { radar.forceStop(server) }
       onFirewallAuthorizationConfirmed: function(server) {
         firewall.authorize(server)

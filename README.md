@@ -30,10 +30,33 @@ between projects, enable **Show when no servers are running** in the plugin sett
 ## Find a server
 
 Servers are grouped by project. When you run two worktrees of the same
-repository, their headers show the branch names. Press `/` to search by branch,
-project, or port. Use the arrow keys or `h/j/k/l` to move and `Enter` to act.
-Hover over a project in the RAM bar to see its total. Each server row shows its
-own RAM history.
+repository, their headers show the branch names. Press `/` to search across
+projects, branches, frameworks, hostnames and ports. Combine terms in any order,
+like `atlas web` or `3002 checkout`. Press `Enter` to open the first match.
+
+Click a port or double-click a row to open it. Select a row to use **Copy**
+or **QR** in the bottom toolbar. Each row shows the server's RAM usage and
+history. Hover over a project in the RAM bar to see its total.
+
+Use `↑`/`↓` or `j`/`k` to select a row and `←`/`→` or `h`/`l` to choose a
+toolbar action. `Enter` runs the selected action. Moving to a different server
+resets it to Open. Hovering over the toolbar leaves your keyboard selection alone.
+
+The footer shows what you can do with the current selection. Press `?` or
+click **? Shortcuts** for the full keyboard reference. Scroll with the mouse
+wheel, arrow keys or `j`/`k`. Press `Esc` or `?` to return. In the search
+field, `?` is ordinary text.
+
+| Key | Action |
+| --- | --- |
+| `y` or `Ctrl+C` | Copy the local URL |
+| `Ctrl+Shift+C` | Copy the LAN URL when available |
+| `q` | Show the QR code when LAN sharing is available |
+| `t` / `e` | Open the project directory in a terminal / editor |
+| `Alt+R` | Restart the server |
+| `Delete` | Ask to stop the server |
+
+Press `Esc` to leave the search field before using single-key shortcuts.
 
 Discovery tries `HEAD /` first. If the server rejects that request, Localhost
 tries `GET /health`, then `OPTIONS *`. It reuses the selected request for
@@ -69,8 +92,9 @@ Probes use the `omarchy-localhost` user agent.
   service, and DDEV projects with an identifiable web container on the router network.
   Aliases share the container sample. These child rows offer Open and Copy.
   Ctrl+R refreshes site discovery immediately.
-- **Stop all** — Stops the whole project in one click, including servers hidden
-  by a search or fold. Hover over the button to see how many it will stop.
+- **Stop all** — Targets the whole project, including servers hidden by a
+  search or fold. If multiple servers are affected, confirm the total once.
+  If the targets change while you decide, Localhost cancels the stop.
 - **Skipped** — Look here if a server is missing or you want to restore one
   you hid. Skipping an identified service follows it when its port changes.
 - **Restart logs** — If a restarted native server fails to start serving requests,

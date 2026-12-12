@@ -425,6 +425,61 @@ ShellRoot {
         equal(panel.selectedServer().serverId, "server-2", "mouse movement preserves keyboard selection")
       }
 
+      function test_hover_preserves_server_memory_and_port() {
+        var row = list.itemAtIndex(2)
+        var memory = findChild(row, "serverMemory")
+        var port = findChild(row, "openPort")
+        var portX = port.x
+        mouseMove(row, row.width / 2, row.height / 2)
+        waitForRendering(row)
+        check(memory.visible, "hover keeps RAM visible")
+        equal(memory.text, "30 MiB")
+        equal(port.x, portX)
+        check(!port.hasCursor, "hovering the row does not highlight the port")
+        equal(panel.selectedIndex, 0)
+      }
+
+      function test_navigation_shortcuts_and_search_editing() {
+        var actions = []
+        panel.qrRequested.connect(function() { actions.push("qr") })
+        panel.terminalRequested.connect(function() { actions.push("terminal") })
+        panel.projectRequested.connect(function() { actions.push("editor") })
+        panel.focusNavigation()
+        wait(50)
+        var skip = findChild(panel, "serverAction8")
+        mouseMove(skip, skip.width / 2, skip.height / 2)
+        keyClick(Qt.Key_Return)
+        equal(openSpy.count, 1)
+        keyClick(Qt.Key_Y)
+        keyClick(Qt.Key_Q)
+        keyClick(Qt.Key_T)
+        keyClick(Qt.Key_E)
+        equal(copySpy.count, 1)
+        equal(actions.join(","), "qr,terminal,editor")
+        keyClick(Qt.Key_Left)
+        equal(panel.selectedActionIndex, Actions.ACTIONS.stop)
+        keyClick(Qt.Key_Down)
+        equal(panel.selectedActionIndex, Actions.ACTIONS.open)
+        keyClick(Qt.Key_Q)
+        equal(actions.length, 3, "no QR for loopback only")
+        keyClick(Qt.Key_Left)
+        keyClick(Qt.Key_Slash)
+        tryCompare(panel, "searchMode", true)
+        equal(panel.selectedActionIndex, Actions.ACTIONS.open)
+        keyClick(Qt.Key_E)
+        keyClick(Qt.Key_Home)
+        keyClick(Qt.Key_Delete)
+        equal(panel.query, "")
+        equal(panel.pendingAction, "")
+        keyClick(Qt.Key_Y)
+        keyClick(Qt.Key_Q)
+        keyClick(Qt.Key_T)
+        keyClick(Qt.Key_E)
+        equal(panel.query, "yqte")
+        equal(actions.length, 3)
+        equal(copySpy.count, 1)
+      }
+
       function test_mouse_port_opens_clicked_server() {
         var row = list.itemAtIndex(1)
         check(row !== null)
@@ -866,8 +921,8 @@ ShellRoot {
 
         panel.selectedIndex = 0
         tryCompare(qr, "enabled", true)
-        tryCompare(tip, "visible", false)
-        equal(tip.text, "", "available QR needs no redundant tooltip")
+        tryCompare(tip, "text", "Show QR code (Q)")
+        check(tip.visible, "available QR advertises the keyboard shortcut")
         equal(qr.tooltipText, "")
         equal(qr.opacity, 1)
         mouseClick(qr, qr.width / 2, qr.height / 2)
@@ -981,6 +1036,104 @@ ShellRoot {
         keyClick(Qt.Key_Return)
         check(!banner.visible)
         tryCompare(panel.keyboardFocusTarget, "activeFocus", true)
+      }
+
+      function test_shortcut_reference_owns_keys_and_preserves_selection() {
+        panel.focusNavigation()
+        tryCompare(panel.keyboardFocusTarget, "activeFocus", true)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Right)
+        var status = findChild(panel, "footerStatus")
+        equal(status.text, "Enter copies http://localhost:3001")
+        keyClick(Qt.Key_Question)
+        tryCompare(panel, "showShortcuts", true)
+        var view = findChild(panel, "shortcutList")
+        check(view && view.visible && !list.visible)
+        settled()
+        var path = Quickshell.env("LOCALHOST_TEST_ARTIFACTS")
+        if (path) grabImage(panel).save(path + "/shortcut-reference.png")
+        keyClick(Qt.Key_J)
+        check(view.contentY > 0)
+        keyClick(Qt.Key_End)
+        check(view.atYEnd)
+        if (path) grabImage(panel).save(path + "/shortcut-reference-end.png")
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Y)
+        keyClick(Qt.Key_Delete)
+        keyClick(Qt.Key_Slash)
+        keyClick(Qt.Key_Tab)
+        equal(panel.pendingAction, "")
+        equal(copySpy.count, 0)
+        equal(openSpy.count, 0)
+        keyClick(Qt.Key_Escape)
+        equal(panel.showShortcuts, false)
+        check(list.visible)
+        equal(panel.selectedIndex, 1)
+        equal(panel.selectedActionIndex, Actions.ACTIONS.copyLocal)
+        keyClick(Qt.Key_Slash, Qt.ShiftModifier)
+        equal(panel.showShortcuts, true)
+        keyClick(Qt.Key_Question)
+        equal(panel.showShortcuts, false)
+        keyClick(Qt.Key_Delete)
+        keyClick(Qt.Key_Question)
+        equal(panel.showShortcuts, false)
+        equal(panel.pendingAction, "stop")
+        keyClick(Qt.Key_Escape)
+      }
+
+      function test_shortcut_button_and_search_focus() {
+        panel.beginSearch()
+        tryCompare(panel, "searchMode", true)
+        keyClick(Qt.Key_Question)
+        equal(panel.showShortcuts, false)
+        equal(panel.query, "?")
+        var button = findChild(panel, "showShortcuts")
+        mouseClick(button, button.width / 2, button.height / 2)
+        tryCompare(panel, "showShortcuts", true)
+        var back = findChild(panel, "closeShortcuts")
+        mouseClick(back, back.width / 2, back.height / 2)
+        tryCompare(panel, "searchMode", true)
+        equal(panel.query, "?")
+        panel.clearSearch()
+        tryCompare(panel, "searchMode", false)
+        panel.height = 260
+        panel.width = 350
+        panel.showDiagnostics = true
+        keyClick(Qt.Key_Question)
+        tryCompare(panel, "showShortcuts", true)
+        var view = findChild(panel, "shortcutList")
+        tryVerify(function() { return view.height > 0 && view.height < panel.height }, 1000, "help fits a small panel")
+        keyClick(Qt.Key_PageDown)
+        check(view.contentY > 0, "Page Down scrolls a small reference")
+        keyClick(Qt.Key_Escape)
+        check(panel.showDiagnostics, "Escape returns to Skipped")
+        keyClick(Qt.Key_Question)
+        panel.panelActive = false
+        equal(panel.showShortcuts, false)
+      }
+
+      function test_footer_hints_follow_context() {
+        groupedFixtures(9)
+        panel.focusNavigation()
+        tryCompare(panel.keyboardFocusTarget, "activeFocus", true)
+        var status = findChild(panel, "footerStatus")
+        equal(status.text, "Enter opens http://localhost:3000")
+        keyClick(Qt.Key_Home)
+        check(status.text.includes("Space fold"))
+        keyClick(Qt.Key_Space)
+        check(status.text.includes("Space expand"))
+        keyClick(Qt.Key_Right)
+        check(status.text.includes("Enter stop all"))
+        keyClick(Qt.Key_Escape)
+        keyClick(Qt.Key_Z)
+        check(status.text.includes("zo expand"))
+        keyClick(Qt.Key_Slash)
+        tryCompare(panel, "searchMode", true)
+        check(status.text.includes("leave search"))
+        panel.notice = "Copied URL"
+        equal(status.text, "Copied URL")
+        panel.notice = ""
+        check(status.text.includes("leave search"))
       }
 
       function test_notices_do_not_move_footer_or_resize_popup() {
@@ -1117,12 +1270,17 @@ ShellRoot {
 
       function test_closed_panel_defers_updates() {
         panel.panelActive = false
+        var previousStats = panel.memoryStats
         Servers.syncServerModel(servers, fixtures(3))
+        panel.systemMemory = { totalBytes: 1024 * 1048576, availableBytes: 512 * 1048576 }
         panel.revision++
         wait(100)
         equal(list.count, 50)
+        check(panel.memoryStats === previousStats, "closed panels skip RAM layout")
         panel.panelActive = true
         tryCompare(list, "count", 3)
+        equal(panel.memoryStats.serverBytes, 60 * 1048576)
+        equal(panel.memoryStats.totalBytes, 1024 * 1048576)
       }
 
       function test_font_scaling_and_long_plain_text() {
@@ -1335,7 +1493,48 @@ ShellRoot {
         check(stop.x + stop.width <= count.x && count.x + count.width <= header.width)
       }
 
-      function test_project_stop_all_is_one_click_and_does_not_fold() {
+      function confirmProjectStop() {
+        var before = projectStopSpy.count
+        equal(panel.pendingAction, "stop-project")
+        var dialog = findChild(panel, "actionConfirmation")
+        equal(dialog.selectedIndex, 0)
+        check(dialog.message.includes("3 servers in atlas"))
+        keyClick(Qt.Key_Right)
+        keyClick(Qt.Key_Return)
+        equal(projectStopSpy.count, before + 1)
+        equal(panel.pendingAction, "")
+      }
+
+      function test_project_stop_cancels_and_checks_target_identity() {
+        groupedFixtures(9)
+        var canceled = ""
+        panel.projectStopCanceled.connect(function(message) { canceled = message })
+        panel.stopProject("/work/atlas")
+        keyClick(Qt.Key_Return)
+        equal(panel.pendingAction, "", "Enter defaults to cancel")
+        equal(projectStopSpy.count, 0)
+        panel.stopProject("/work/atlas")
+        keyClick(Qt.Key_Escape)
+        equal(panel.pendingProject, null)
+        panel.stopProject("/work/atlas")
+        servers.setProperty(3, "startTime", 200)
+        panel.confirmPendingAction()
+        equal(projectStopSpy.count, 0, "a different process cannot inherit the confirmation")
+        check(canceled.includes("changed"))
+        panel.stopProject("/work/atlas")
+        panel.panelActive = false
+        equal(panel.pendingAction, "")
+        equal(projectStopSpy.count, 0)
+      }
+
+      function test_single_project_target_keeps_direct_stop() {
+        groupedFixtures(3)
+        panel.stopProject("/work/atlas")
+        equal(projectStopSpy.count, 1)
+        equal(panel.pendingAction, "")
+      }
+
+      function test_project_stop_all_confirms_once_and_does_not_fold() {
         groupedFixtures(9)
         panel.setProjectCollapsed("/work/atlas", true)
         settled()
@@ -1345,12 +1544,14 @@ ShellRoot {
         check(button !== null && button.enabled)
         equal(findChild(button, "projectStopIcon").text, "\uf04d")
         mouseClick(button, button.width / 2, button.height / 2)
+        confirmProjectStop()
         equal(projectStopSpy.count, 1)
         equal(projectStopSpy.signalArguments[0][0], "/work/atlas")
-        equal(panel.pendingAction, "", "one click needs no per-server confirmation")
+        equal(panel.pendingAction, "", "one confirmation covers the whole project")
         equal(panel.isProjectCollapsed("/work/atlas"), true, "stop does not toggle folding")
         button.forceActiveFocus()
         keyClick(Qt.Key_Return)
+        confirmProjectStop()
         equal(projectStopSpy.count, 2, "the stop icon supports keyboard activation")
         equal(panel.isProjectCollapsed("/work/atlas"), true, "Enter on stop does not fold the project")
         panel.actionBusy = true
@@ -1372,6 +1573,8 @@ ShellRoot {
         fuzzyCompare(tip.x + tip.width / 2, button.width / 2, 1)
         equal(tip.text, "Stop all 3 servers in atlas")
         mouseClick(button, button.width / 2, button.height / 2)
+        check(findChild(panel, "actionConfirmation").message.includes("hidden"))
+        confirmProjectStop()
         equal(projectStopSpy.count, 3)
         equal(projectStopSpy.signalArguments[2][0], "/work/atlas",
           "filtering still requests the entire project")
@@ -1398,6 +1601,7 @@ ShellRoot {
         equal(tip.text, "Stop all 3 servers in atlas")
         check(button.mapToItem(tests, tip.x + tip.width, 0).x <= tests.width, "Stop tooltip fits at the right edge")
         keyClick(Qt.Key_Return)
+        confirmProjectStop()
         equal(projectStopSpy.count, 1)
         equal(projectStopSpy.signalArguments[0][0], "/work/atlas")
         equal(panel.pendingAction, "")
@@ -1414,6 +1618,7 @@ ShellRoot {
         keyClick(Qt.Key_Right)
         check(panel.projectStopSelected, "Stop all remains reachable on a folded header")
         keyClick(Qt.Key_Space)
+        confirmProjectStop()
         equal(projectStopSpy.count, 2)
         equal(panel.isProjectCollapsed("/work/atlas"), true, "Space on stop does not fold")
         var closed = 0
@@ -1445,6 +1650,7 @@ ShellRoot {
         keyClick(Qt.Key_L)
         check(panel.projectStopSelected)
         keyClick(Qt.Key_Return)
+        confirmProjectStop()
         equal(projectStopSpy.count, 1)
         equal(projectStopSpy.signalArguments[0][0], "/work/atlas")
         keyClick(Qt.Key_H)
@@ -1454,6 +1660,7 @@ ShellRoot {
         check(panel.isProjectCollapsed("/work/atlas"))
         keyClick(Qt.Key_L)
         keyClick(Qt.Key_Return)
+        confirmProjectStop()
         equal(projectStopSpy.count, 2)
         check(panel.isProjectCollapsed("/work/atlas"))
         keyClick(Qt.Key_Z)
@@ -1553,6 +1760,9 @@ ShellRoot {
         panel.query = "cms.localhost"
         tryCompare(list, "count", 3)
         equal(panel.resultCount, 1)
+        equal(panel.selectedServer().name, "cms.localhost", "a site match selects the site, not its proxy")
+        keyClick(Qt.Key_Return)
+        equal(openSpy.signalArguments[1][0].localUrl, "http://cms.localhost/")
         panel.query = ""
         panel.portFilter = "lan"
         tryCompare(list, "count", 2)
@@ -2367,6 +2577,17 @@ ShellRoot {
         servers.remove(1)
         panel.revision++
         equal(panel.memoryStats.projects[0].label, "fixtures")
+      }
+
+      function test_memory_samples_update_existing_hover_targets() {
+        var segment = findChild(panel, "memorySegment")
+        var before = segment.modelData.bytes
+        servers.setProperty(0, "memoryBytes", 0)
+        panel.revision++
+        settled()
+        check(segment === findChild(panel, "memorySegment"))
+        equal(segment.modelData.bytes, before - 10 * 1048576)
+        equal(panel.currentServer.memoryBytes, 0)
       }
 
       function test_memory_summary_updates_once_per_published_sample() {

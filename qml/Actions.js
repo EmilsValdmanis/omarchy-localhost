@@ -5,12 +5,12 @@ var ACTIONS = { open: 0, copyLocal: 1, copyLan: 2, qr: 3, terminal: 4, project: 
 
 var primary = [
   { action: ACTIONS.open, label: "Open", icon: "\uf08e", tip: "Open local URL (Enter)" },
-  { action: ACTIONS.copyLocal, label: "Copy", icon: "\uf0c5", tip: "Copy local URL (Ctrl+C)" },
-  { action: ACTIONS.qr, label: "QR", icon: "\uf029", tip: "" }
+  { action: ACTIONS.copyLocal, label: "Copy", icon: "\uf0c5", tip: "Copy local URL (Y or Ctrl+C)" },
+  { action: ACTIONS.qr, label: "QR", icon: "\uf029", tip: "Show QR code (Q)" }
 ]
 var secondary = [
-  { action: ACTIONS.terminal, icon: "\uf120", tip: "Open terminal here" },
-  { action: ACTIONS.project, icon: "\uf121", tip: "Open in editor" },
+  { action: ACTIONS.terminal, icon: "\uf120", tip: "Open terminal here (T)" },
+  { action: ACTIONS.project, icon: "\uf121", tip: "Open in editor (E)" },
   { action: ACTIONS.restart, icon: "\uf2f9", tip: "Restart server (Alt+R)" },
   { action: ACTIONS.skip, icon: "\uf05e", tip: "Skip this port for all listeners. Restore it from Skipped." },
   { action: ACTIONS.stop, icon: "\uf04d", tip: "Stop server" }

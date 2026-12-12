@@ -53,8 +53,10 @@ Item {
   property string selectedProjectRoot: ""
   property bool projectStopSelected: false
   property string pendingVimPrefix: ""
-  property int entryRevision: 0
-  property int filteredRevision: 0
+  property var snapshot: null
+  property var filteredRows: []
+  property var entryIndexes: new Map()
+  readonly property var emptyRow: Servers.normalizeServer({})
   readonly property int selectedEntryIndex: selectionEntryIndex()
   property string portFilter: "all"
   readonly property var portFilterOptions: [
@@ -68,9 +70,12 @@ Item {
   property int selectedIndex: 0
   property int selectedActionIndex: 0
   property bool showActionHint: false
+  property bool showShortcuts: false
+  property bool returnToSearch: false
   property bool showFirewallRules: false
   property bool showDiagnostics: false
   property var pendingServer: null
+  property var pendingProject: null
   property var pendingFirewallRule: null
   property string pendingAction: ""
 
@@ -93,6 +98,7 @@ Item {
   signal dismissRestartFailureRequested()
   signal stopRequested(var server)
   signal projectStopRequested(string projectRoot)
+  signal projectStopCanceled(string message)
   signal forceStopRequested(var server)
   signal firewallAuthorizationConfirmed(var server)
   signal firewallAuthorizationCanceled()
@@ -117,7 +123,55 @@ Item {
   readonly property color freeMemoryColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
 
   implicitWidth: panelWidth
-  implicitHeight: panelLayout.implicitHeight
+  implicitHeight: shortcutPage.item ? (shortcutPage.item as Item).implicitHeight : panelLayout.implicitHeight
+
+  function footerHint() {
+    if (showDiagnostics) return "Skipped ports · Esc back"
+    if (showFirewallRules) return "LAN access · Esc back"
+    if (searchMode) return currentServer && currentServer.localUrl ? "Enter open match · Esc leave search" : "Esc leave search"
+    if (pendingVimPrefix === "z") return "zc fold · zo expand · za toggle"
+    if (pendingVimPrefix === "g") return "gg first row · Esc cancel"
+    if (selectedProjectRoot) {
+      if (projectStopSelected) return "Enter stop all · Esc cancel"
+      return (isProjectCollapsed(selectedProjectRoot) ? "Space expand" : "Space fold") + " · → stop all"
+    }
+    if (!currentServer) return resultsFiltered ? "Esc clear filter" : "Ctrl+R scan again"
+    if (!actionEnabled(selectedActionIndex, currentServer)) return "Unavailable · ←→ choose action"
+    switch (selectedActionIndex) {
+      case Actions.ACTIONS.copyLocal: return "Enter copies " + currentServer.localUrl
+      case Actions.ACTIONS.qr: return "Enter show QR code"
+      case Actions.ACTIONS.terminal: return "Enter open terminal"
+      case Actions.ACTIONS.project: return "Enter open editor"
+      case Actions.ACTIONS.restart: return "Enter restart server"
+      case Actions.ACTIONS.skip: return currentServer.serviceKey ? "Enter skip service" : "Enter skip port"
+      case Actions.ACTIONS.stop: return "Enter to confirm stopping " + currentServer.name
+    }
+    return "Enter opens " + currentServer.localUrl
+  }
+
+  function toggleShortcuts() {
+    if (confirmDialog.opened || portFilterDropdown.popupOpen || !panelActive) return
+    pendingVimPrefix = ""
+    showActionHint = false
+    projectStopSelected = false
+    if (!showShortcuts) returnToSearch = searchMode
+    showShortcuts = !showShortcuts
+    if (!showShortcuts && returnToSearch) beginSearch()
+    else keyCatcher.forceActiveFocus()
+  }
+
+  function isHelpKey(event) {
+    return event.text === "?" || event.key === Qt.Key_Question
+      || (event.key === Qt.Key_Slash && event.modifiers === Qt.ShiftModifier)
+  }
+
+  // Also catch help when a tab or another child control owns focus.
+  Keys.onPressed: function(event) {
+    if (!searchMode && isHelpKey(event)) {
+      if (!event.isAutoRepeat) toggleShortcuts()
+      event.accepted = true
+    }
+  }
 
   function toggleSkippedGroup(group, keepFocus) {
     selectedSkippedGroup = group
@@ -146,9 +200,8 @@ Item {
   }
 
   function summarizeMemory() {
-    var rows = Servers.modelRows(servers)
-    var stats = Memory.memoryBreakdown(Servers.targets(rows), systemMemory)
-    var activeGroups = Servers.projectGroups(rows)
+    var stats = Memory.memoryBreakdown(snapshot.resources, systemMemory)
+    var activeGroups = snapshot.groups
     for (let project of stats.projects) {
       let group = activeGroups[project.key]
       project.label = group ? [group.name, group.branch].filter(Boolean).join(" · ") : project.key
@@ -172,76 +225,58 @@ Item {
     return "All ports"
   }
 
-  function rebuildFilteredModel() {
-    if (!panelActive) return
+  function rebuildProjectEntries() {
+    var entries = ProjectList.entriesFor(filteredRows, groups, groupByProject, projectCollapseState())
+    if (ListModelSync.sync(projectModel, entries, "entryId", ProjectList.entriesEqual)) {
+      let indexes = new Map()
+      for (let i = 0; i < entries.length; i++) indexes.set(entries[i].entryId, i)
+      entryIndexes = indexes
+    }
+  }
+
+  function rebuildFilteredModel(newSearch = false) {
+    if (!panelActive || !snapshot) return
     var previous = selectedServer()
     var previousId = previous ? previous.serverId : ""
     var previousRoot = selectedProjectRoot || (previous ? previous.projectRoot : "")
     var previousHeader = selectedProjectRoot !== ""
-    var needle = query.trim().toLowerCase()
-    var filtered = []
-    var activeServers = Servers.modelRows(servers)
-    var childRows = new Map()
-    for (let server of activeServers) {
-      if (!Servers.matchesServerFilter(server, portFilter)) continue
-      let matches = Servers.matchesSearch(server, needle, portFilter)
-      let links = Servers.siteRows(server).filter(function(site) {
-        return Servers.matchesSearch(site, matches ? "" : needle, portFilter)
-      })
-      if (matches || links.length) {
-        filtered.push(server)
-        childRows.set(server.serverId, links)
-      }
-    }
-    filtered.sort(function(a, b) { return Servers.compareServers(a, b, root.groupByProject) })
-    var rows = []
-    for (let server of filtered) {
-      rows.push(server)
-      for (let link of childRows.get(server.serverId)) rows.push(link)
-    }
-    groups = Servers.projectGroups(rows, activeServers)
-    serverCount = Servers.countRows(Servers.targets(activeServers))
-    resultCount = Servers.countRows(rows)
-    if (Servers.syncServerModel(filteredModel, rows)) filteredRevision++
-    if (ListModelSync.sync(projectModel, ProjectList.entriesFor(rows, groups, groupByProject, projectCollapseState()), "entryId", ProjectList.entriesEqual))
-      entryRevision++
-    var nextIndex = Math.min(selectedIndex, Math.max(0, filteredModel.count - 1))
-    if (nextIndex < 0) nextIndex = 0
-    for (let i = 0; i < filteredModel.count; i++) {
-      if (filteredModel.get(i).serverId === previousId
-          || (!groupByProject && previousHeader && filteredModel.get(i).projectRoot === previousRoot)) {
-        nextIndex = i
-        break
-      }
-    }
-    if (!filteredModel.count) {
+    var result = Servers.filterPanel(snapshot, query, portFilter, groupByProject)
+    var rows = result.rows
+    groups = result.groups
+    serverCount = snapshot.count
+    resultCount = result.count
+    filteredRows = rows
+    rebuildProjectEntries()
+    if (!rows.length) {
       selectedIndex = -1
       selectedProjectRoot = ""
+    } else if (newSearch && query.trim()) {
+      selectedProjectRoot = ""
+      selectedIndex = result.firstMatch
     } else if (groupByProject && groups[previousRoot] && (previousHeader || isProjectCollapsed(previousRoot))) {
       selectedIndex = -1
       selectedProjectRoot = previousRoot
     } else {
+      let nextIndex = rows.findIndex(function(row) {
+        return row.serverId === previousId || (!root.groupByProject && previousHeader && row.projectRoot === previousRoot)
+      })
+      if (nextIndex < 0) nextIndex = Math.max(0, Math.min(selectedIndex, rows.length - 1))
       selectedProjectRoot = ""
       selectedIndex = nextIndex
-      let next = filteredModel.get(nextIndex)
+      let next = rows[nextIndex]
       if (groupByProject && isProjectCollapsed(next.projectRoot)) selectProject(next.projectRoot)
     }
-    normalizeSelectedAction()
+    if (newSearch || selectedServer()?.serverId !== previousId) resetAction()
+    else normalizeSelectedAction()
   }
 
   function selectedServer() {
-    if (selectedProjectRoot) return null
-    if (selectedIndex < 0 || selectedIndex >= filteredModel.count) return null
-    return Servers.normalizeServer(filteredModel.get(selectedIndex))
+    return selectedProjectRoot ? null : filteredRows[selectedIndex] || null
   }
 
   function selectionEntryIndex() {
-    var currentEntries = entryRevision
-    var server = selectedIndex >= 0 && selectedIndex < filteredModel.count ? filteredModel.get(selectedIndex) : null
-    var id = selectedProjectRoot ? "project:" + selectedProjectRoot : (server ? "server:" + server.serverId : "")
-    for (let i = 0; i < projectModel.count; i++)
-      if (projectModel.get(i).entryId === id) return i
-    return -1
+    var id = selectedProjectRoot ? "project:" + selectedProjectRoot : "server:" + currentServer?.serverId
+    return entryIndexes.get(id) ?? -1
   }
 
   function hasResultFilter() {
@@ -269,6 +304,7 @@ Item {
   }
 
   function selectServerRow(index) {
+    resetAction()
     selectedIndex = index
     selectedProjectRoot = ""
     normalizeSelectedAction()
@@ -276,6 +312,7 @@ Item {
   }
 
   function openServerRow(index, server) {
+    resetAction()
     selectedIndex = index
     selectedProjectRoot = ""
     activateAction(Actions.ACTIONS.open, server)
@@ -288,6 +325,7 @@ Item {
     var entry = projectModel.get(index)
     if (entry.projectHeader) selectProject(entry.projectRoot)
     else {
+      resetAction()
       selectedProjectRoot = ""
       selectedIndex = entry.serverIndex
       normalizeSelectedAction()
@@ -308,7 +346,7 @@ Item {
     else delete next[projectRoot]
     if (hasResultFilter()) filteredCollapsedProjects = next
     else collapsedProjects = next
-    rebuildFilteredModel()
+    rebuildProjectEntries()
     ensureSelectedVisible()
   }
 
@@ -328,7 +366,7 @@ Item {
     selectProject(current)
     if (hasResultFilter()) filteredCollapsedProjects = next
     else collapsedProjects = next
-    rebuildFilteredModel()
+    rebuildProjectEntries()
     ensureSelectedVisible()
   }
 
@@ -376,6 +414,11 @@ Item {
 
   function actionEnabled(actionIndex, server) {
     return Actions.actionEnabled(actionIndex, server, actionBusy)
+  }
+
+  function resetAction() {
+    selectedActionIndex = Actions.ACTIONS.open
+    showActionHint = false
   }
 
   function normalizeSelectedAction() {
@@ -427,8 +470,28 @@ Item {
   }
 
   function stopProject(projectRoot) {
-    if (actionBusy || showDiagnostics || showFirewallRules || confirmDialog.opened) return
-    if (groupByProject && groups[projectRoot]) projectStopRequested(projectRoot)
+    if (actionBusy || showDiagnostics || showFirewallRules || confirmDialog.opened || !groupByProject) return
+    var group = groups[projectRoot]
+    if (!group) return
+    var keys = projectTargetKeys(projectRoot)
+    if (!keys.length) return
+    if (keys.length === 1) {
+      projectStopRequested(projectRoot)
+      return
+    }
+    pendingProject = { root: projectRoot, keys: keys }
+    pendingAction = "stop-project"
+    var label = [group.name, group.branch].filter(Boolean).join(" · ")
+    confirmDialog.message = "Stop all " + keys.length + " servers in " + label + "?"
+      + (resultsFiltered || isProjectCollapsed(projectRoot) ? " This includes servers hidden by filters or folds." : "")
+    confirmDialog.confirmText = "Stop all"
+    confirmDialog.selectedIndex = 0
+    confirmDialog.opened = true
+    keyCatcher.forceActiveFocus()
+  }
+
+  function projectTargetKeys(projectRoot) {
+    return Actions.projectStopTargets(Servers.modelRows(servers), projectRoot).map(Sources.key).sort()
   }
 
   function activateAction(actionIndex, selected) {
@@ -450,6 +513,7 @@ Item {
 
   function beginSearch() {
     if (showDiagnostics || showFirewallRules) return
+    resetAction()
     pendingVimPrefix = ""
     projectStopSelected = false
     Qt.callLater(function() { if (searchField) searchField.forceActiveFocus() })
@@ -511,6 +575,7 @@ Item {
     var canceledAction = pendingAction
     confirmDialog.opened = false
     pendingServer = null
+    pendingProject = null
     pendingFirewallRule = null
     pendingAction = ""
     if (canceledAction === "authorize-firewall") firewallAuthorizationCanceled()
@@ -519,12 +584,22 @@ Item {
   function confirmPendingAction() {
     var action = pendingAction
     var server = pendingServer
+    var project = pendingProject
     var rule = pendingFirewallRule
     confirmDialog.opened = false
     pendingServer = null
+    pendingProject = null
     pendingFirewallRule = null
     pendingAction = ""
-    if (action === "force-stop") forceStopRequested(server)
+    if (action === "stop-project") {
+      if (actionBusy || !project || !panelActive) return
+      let currentKeys = projectTargetKeys(project.root)
+      if (currentKeys.length !== project.keys.length || currentKeys.some(function(key, i) { return key !== project.keys[i] })) {
+        projectStopCanceled("Servers changed. Review the project and try again.")
+        return
+      }
+      projectStopRequested(project.root)
+    } else if (action === "force-stop") forceStopRequested(server)
     else if (action === "stop") stopRequested(server)
     else if (action === "authorize-firewall") firewallAuthorizationConfirmed(server)
     else if (action === "remove-firewall") firewallRemovalConfirmed(rule)
@@ -581,7 +656,18 @@ Item {
       if (confirmDialog.handleKey(event)) event.accepted = true
       return
     }
-      if (!searchMode) keyCatcher.forceActiveFocus()
+    if (!searchMode && isHelpKey(event)) {
+      if (!event.isAutoRepeat) toggleShortcuts()
+      event.accepted = true
+      return
+    }
+    if (showShortcuts) {
+      if (event.key === Qt.Key_Escape) toggleShortcuts()
+      else (shortcutPage.item as ShortcutHelp).scroll(event.key)
+      event.accepted = true
+      return
+    }
+    if (!searchMode) keyCatcher.forceActiveFocus()
     if (handleVimKey(event)) {
       event.accepted = true
       return
@@ -641,11 +727,19 @@ Item {
     } else if (control && event.key === Qt.Key_R) {
       refreshRequested()
       event.accepted = true
-    } else if (alternate && event.key === Qt.Key_R) {
+    } else if (showDiagnostics || showFirewallRules) {
+      return
+    } else if (plainNavigation && [Qt.Key_Y, Qt.Key_Q, Qt.Key_T, Qt.Key_E].includes(event.key)) {
+      let action = event.key === Qt.Key_Y ? Actions.ACTIONS.copyLocal
+        : event.key === Qt.Key_Q ? Actions.ACTIONS.qr
+        : event.key === Qt.Key_T ? Actions.ACTIONS.terminal : Actions.ACTIONS.project
+      activateAction(action, selectedServer())
+      event.accepted = true
+    } else if (!searchMode && alternate && event.key === Qt.Key_R) {
       let restart = selectedServer()
       if (actionEnabled(Actions.ACTIONS.restart, restart)) restartRequested(restart)
       event.accepted = true
-    } else if (event.key === Qt.Key_Delete || (control && event.key === Qt.Key_K && query === "")) {
+    } else if (!searchMode && (event.key === Qt.Key_Delete || (control && event.key === Qt.Key_K && query === ""))) {
       let stopped = selectedServer()
       if (stopped) requestStop(stopped, stopped.serverId === forceStopServerId && stopped.source !== "docker")
       event.accepted = true
@@ -661,14 +755,34 @@ Item {
   }
 
   function updateServerViews() {
+    if (!panelActive) {
+      snapshot = null
+      return
+    }
+    snapshot = Servers.panelSnapshot(servers)
     memoryStats = summarizeMemory()
     Qt.callLater(rebuildFilteredModel)
   }
 
   onRevisionChanged: updateServerViews()
   onServersChanged: updateServerViews()
-  onSystemMemoryChanged: memoryStats = summarizeMemory()
-  onPanelActiveChanged: { showActionHint = false; if (!panelActive) { portFilterDropdown.close() }; pendingVimPrefix = ""; projectStopSelected = false; if (panelActive) Qt.callLater(rebuildFilteredModel) }
+  onSystemMemoryChanged: if (panelActive && snapshot) memoryStats = summarizeMemory()
+  onPanelActiveChanged: {
+    resetAction()
+    pendingVimPrefix = ""
+    projectStopSelected = false
+    if (panelActive) {
+      if (!snapshot) updateServerViews()
+      else {
+        memoryStats = summarizeMemory()
+        Qt.callLater(rebuildFilteredModel)
+      }
+    } else {
+      portFilterDropdown.close()
+      showShortcuts = false
+      if (pendingProject) cancelPendingAction()
+    }
+  }
   onSearchModeChanged: { showActionHint = false; pendingVimPrefix = ""; projectStopSelected = false }
   onSelectedProjectRootChanged: projectStopSelected = false
   onActionBusyChanged: if (actionBusy) projectStopSelected = false
@@ -676,17 +790,20 @@ Item {
   onShowFirewallRulesChanged: { showActionHint = false; projectStopSelected = false; portFilterDropdown.close() }
   onGroupByProjectChanged: { rebuildFilteredModel(); ensureSelectedVisible() }
   onSelectedIndexChanged: { showActionHint = false; if (selectedIndex >= 0) selectedProjectRoot = "" }
-  onQueryChanged: { filteredCollapsedProjects = ({}); rebuildFilteredModel(); ensureSelectedVisible() }
+  onQueryChanged: { filteredCollapsedProjects = ({}); rebuildFilteredModel(true); ensureSelectedVisible() }
   onPortFilterChanged: { filteredCollapsedProjects = ({}); rebuildFilteredModel(); ensureSelectedVisible() }
-  Component.onCompleted: { rebuildFilteredModel(); rebuildSkippedModel() }
+  Component.onCompleted: {
+    if (panelActive && !snapshot) updateServerViews()
+    rebuildFilteredModel()
+    rebuildSkippedModel()
+  }
 
-  ListModel { id: filteredModel }
   ListModel { id: projectModel }
   ListModel { id: skippedModel }
 
   Shortcut {
     sequence: "Ctrl+L"
-    enabled: root.panelActive && !!root.failedRestart && !confirmDialog.opened && !portFilterDropdown.popupOpen
+    enabled: root.panelActive && !root.showShortcuts && !!root.failedRestart && !confirmDialog.opened && !portFilterDropdown.popupOpen
     onActivated: root.openRestartLogRequested(root.failedRestart.logPath)
   }
 
@@ -700,6 +817,7 @@ Item {
 
   ColumnLayout {
     id: panelLayout
+    visible: !root.showShortcuts
     anchors.fill: parent
     spacing: Style.space(6)
 
@@ -935,10 +1053,12 @@ Item {
           Row {
             anchors.fill: parent
             Repeater {
-              model: root.memoryStats.projects
+              // Keep hover targets alive when only the RAM samples change.
+              model: root.memoryStats.projects.length
               Rectangle {
                 id: projectSegment
-                required property var modelData
+                required property int index
+                readonly property var modelData: root.memoryStats.projects[index] || { label: "", bytes: 0, barBytes: 0 }
                 objectName: "memorySegment"
                 width: root.memoryStats.totalBytes > 0
                   ? memoryBar.width * modelData.barBytes / root.memoryStats.totalBytes : 0
@@ -1202,11 +1322,7 @@ Item {
           required property var model
           readonly property int serverIndex: model.serverIndex
           readonly property bool selected: index === root.selectedEntryIndex
-          readonly property var serverData: {
-            var currentRevision = root.filteredRevision
-            return serverIndex >= 0 && serverIndex < filteredModel.count
-              ? Servers.normalizeServer(filteredModel.get(serverIndex)) : Servers.normalizeServer({})
-          }
+          readonly property var serverData: root.filteredRows[serverIndex] || root.emptyRow
           width: serverList.width
           height: item ? (item as Item).implicitHeight : 0
           sourceComponent: model.projectHeader ? projectHeaderComponent : serverRowComponent
@@ -1298,7 +1414,7 @@ Item {
       forceStopAvailable: !!server && server.serverId === root.forceStopServerId && server.source !== "docker"
       actionBusy: root.actionBusy
       foreground: root.foreground
-      onActionHovered: function(actionIndex) { root.showActionHint = false; root.selectedActionIndex = actionIndex }
+      onActionHovered: root.showActionHint = false
       onActionTriggered: function(actionIndex) { root.activateAction(actionIndex, root.currentServer) }
     }
 
@@ -1368,37 +1484,56 @@ Item {
       }
     }
 
-    Text {
-      id: footerStatus
-      objectName: "footerStatus"
-      textFormat: Text.PlainText
+    RowLayout {
       Layout.fillWidth: true
-      text: root.notice !== "" ? root.notice.replace(/[\r\n]+/g, " ") : (root.showDiagnostics || root.showFirewallRules ? "Ctrl+R refresh · Esc back" : (root.selectedProjectRoot
-        ? (root.projectStopSelected
-          ? "enter stop all · ← / h back · j/k select · esc cancel"
-          : "→ / l stop all · space fold · zc/zo fold · J/K project")
-        : (root.groupByProject
-          ? "↑↓ / j/k select · zc/zo fold · J/K project · / search"
-          : "↑↓ select · ←→ action · enter run · / search")))
-      color: root.notice !== "" && root.noticeUrgent ? Theme.Color.urgent : root.dim
-      opacity: root.notice !== "" ? 1 : 0.66
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
-      horizontalAlignment: Text.AlignHCenter
-      elide: Text.ElideRight
-      maximumLineCount: 1
-      wrapMode: Text.NoWrap
-      HoverHandler { id: noticeHover }
-      PanelToolTip {
-        visible: noticeHover.hovered && root.notice !== "" && footerStatus.truncated
-        text: root.notice
-        width: Math.min(implicitWidth, Style.space(360))
+      spacing: Style.space(6)
+      Text {
+        id: footerStatus
+        objectName: "footerStatus"
+        textFormat: Text.PlainText
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        leftPadding: Style.space(6)
+        text: root.notice ? root.notice.replace(/[\r\n]+/g, " ") : root.footerHint()
+        color: root.notice ? (root.noticeUrgent ? Theme.Color.urgent : root.foreground) : root.dim
+        font.family: Style.font.family
+        font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+        maximumLineCount: 1
+        wrapMode: Text.NoWrap
+        HoverHandler { id: noticeHover }
+        PanelToolTip {
+          visible: noticeHover.hovered && footerStatus.truncated
+          text: root.notice || footerStatus.text
+          width: Math.min(implicitWidth, Style.space(360))
+        }
       }
+      Button {
+        objectName: "showShortcuts"
+        text: "? Shortcuts"
+        foreground: root.foreground
+        fontSize: Style.font.caption
+        horizontalPadding: Style.space(6)
+        verticalPadding: Style.space(3)
+        Accessible.name: "Show keyboard shortcuts"
+        onClicked: root.toggleShortcuts()
+      }
+    }
+  }
+
+  Loader {
+    id: shortcutPage
+    anchors.fill: parent
+    active: root.showShortcuts
+    sourceComponent: ShortcutHelp {
+      onDismissed: root.toggleShortcuts()
     }
   }
 
   ConfirmDialog {
     id: confirmDialog
+    onOpenedChanged: if (opened) root.showShortcuts = false
+    objectName: "actionConfirmation"
     anchors.fill: parent
     z: 100
     background: Theme.Color.popups.background
