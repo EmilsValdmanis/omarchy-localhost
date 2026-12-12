@@ -57,6 +57,20 @@ uses Qt 6 (`QMLLINT` can override its path), allows only documented upstream
 metadata gaps, and rejects other warnings. Wayland entry-point loading requires
 a local compositor and is covered by `./check` on Omarchy.
 
+## Panel performance
+
+Run `python3 tests/benchmark_panel.py` to time the panel in offscreen
+Quickshell with 16 and 96 simulated servers. The larger fixture includes
+eight proxies with three sites each. To compare with an earlier copy of
+the plugin, pass `--baseline /path/to/older/plugin --runs 7`. The directory
+must contain the earlier `qml/` tree.
+
+The benchmark alternates build order, warms each operation, and reports
+the median of the per-run averages in milliseconds. It measures synchronous
+search, folding, selection and RAM updates. It also counts memory summary
+changes during ten samples with the panel closed. Rendering and discovery
+are outside these measurements.
+
 ## Preview image
 
 Regenerate the shared marketplace and README preview after UI changes:

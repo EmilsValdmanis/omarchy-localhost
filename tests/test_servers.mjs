@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { loadQmlJs, plain } from "./support/qml_js.mjs"
+import { listModel, loadQmlJs, plain } from "./support/qml_js.mjs"
 
 const Servers = loadQmlJs("Servers.js")
 
@@ -131,6 +131,16 @@ test("search composes with port filters across names, paths, ports and container
   assert.equal(Servers.matchesSearch(server, "store", "lan"), false)
 })
 
+test("search combines terms across fields in any order and respects the active filter", () => {
+  const server = Servers.normalizeServer({ name: "web", framework: "Vite", port: 3002,
+    projectRoot: "/work/atlas", gitBranch: "checkout-redesign", localUrl: "http://localhost:3002" })
+  for (const query of ["atlas web", "  WEB   Checkout ", "3002 vite", "web :3002", "web atlas checkout 3002", "300", " "])
+    assert.equal(Servers.matchesSearch(server, query, "all"), true, query)
+  for (const query of ["api checkout", "web 3003", "atlas 3", "main web"])
+    assert.equal(Servers.matchesSearch(server, query, "all"), false, query)
+  assert.equal(Servers.matchesSearch(server, "web atlas", "docker"), false)
+})
+
 test("project grouping is stable, searchable and distinguishes repositories with the same name", () => {
   const rows = [
     { serverId: "web", name: "web", projectRoot: "/work/atlas", projectPath: "apps/web", port: 3000 },
@@ -165,4 +175,43 @@ test("branch labels use active worktrees of the same repository even while filte
   assert.equal(Servers.projectGroups([checkout], [main, checkout])[checkout.projectRoot].branch, "feature/Checkout")
   assert.equal(Servers.matchesSearch(checkout, "feature/check", "all"), true)
   assert.equal(Servers.matchesSearch(main, "feature/check", "all"), false)
+})
+
+test("panel filters reuse one snapshot without retaining live model rows", () => {
+  const model = listModel([
+    { serverId: "api", name: "API", projectRoot: "/work/shop", port: 4000, gitBranch: "main" },
+    { serverId: "web", name: "Web", projectRoot: "/work/store", port: 3000, gitBranch: "feature" },
+  ].map(row => plain(Servers.normalizeServer({ ...row, gitCommonDir: "/shared/.git", memoryHistory: [5, 6] }))))
+  const snapshot = Servers.panelSnapshot(model)
+  assert.equal(model.reads, 2)
+  model.rows[1].name = "Renamed"
+  const flat = Servers.filterPanel(snapshot, "", "all", false)
+  const grouped = Servers.filterPanel(snapshot, "", "all", true)
+  const match = Servers.filterPanel(snapshot, "feature web", "all", true)
+  assert.equal(flat.rows[0].name, "Web")
+  assert.equal(flat.rows[0], grouped.rows[1])
+  assert.equal(flat.rows[0], match.rows[0])
+  assert.equal(match.rows[0].memoryHistoryJson, "[5,6]")
+  assert.equal(match.groups["/work/store"].branch, "feature")
+  assert.equal(model.reads, 2)
+  assert.equal(Servers.filterPanel(Servers.panelSnapshot(model), "feature web", "all", true).count, 0)
+})
+
+test("site filtering keeps parent context and distinguishes resource and stop targets", () => {
+  const sites = [
+    { host: "web.localhost", url: "http://web.localhost", backend: { containerId: "aaa", sameProject: true } },
+    { host: "api.localhost", url: "http://api.localhost", backend: { containerId: "bbb", memoryOnly: true } },
+  ]
+  const proxy = Servers.normalizeServer({ serverId: "proxy", name: "Caddy", source: "docker",
+    containerId: "ccc", projectRoot: "/work/shop", sitesJson: JSON.stringify(sites), port: 80 })
+  const snapshot = Servers.panelSnapshot(listModel([proxy]))
+  const result = Servers.filterPanel(snapshot, "api.localhost", "docker", true)
+  assert.equal(snapshot.count, 3)
+  assert.equal(result.groups["/work/shop"].stopCount, 2)
+  assert.equal(result.firstMatch, 1)
+  assert.equal(result.rows[0].serverId, "proxy")
+  assert.equal(result.rows[1].localUrl, sites[1].url)
+  assert.equal(result.rows[1].memoryOnly, true)
+  assert.equal(Servers.filterPanel(snapshot, "caddy", "docker", true).rows.length, 3)
+  assert.equal(Servers.filterPanel(snapshot, "", "lan", true).rows.length, 0)
 })

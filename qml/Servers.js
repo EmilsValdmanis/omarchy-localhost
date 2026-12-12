@@ -15,6 +15,10 @@ function matchesServerFilter(server, filterId) {
 
 function normalizeServer(server) {
   var source = server || {}
+  return serverFields(source, JSON.stringify(Memory.parseMemoryHistory(source.memoryHistoryJson || source.memoryHistory)))
+}
+
+function serverFields(source, historyJson) {
   return {
     serverId: String(source.serverId || source.id || ""),
     name: String(source.name || "Development server"),
@@ -48,7 +52,7 @@ function normalizeServer(server) {
     gitBranch: String(source.gitBranch || ""),
     gitCommonDir: String(source.gitCommonDir || ""),
     memoryBytes: Memory.validMemory(source.memoryBytes),
-    memoryHistoryJson: JSON.stringify(Memory.parseMemoryHistory(source.memoryHistoryJson || source.memoryHistory))
+    memoryHistoryJson: historyJson
   }
 }
 
@@ -115,12 +119,29 @@ function syncServerModel(model, servers) {
   return ListModelSync.sync(model, servers.map(normalizeServer), "serverId", serversEqual)
 }
 
+function searchTerms(query) {
+  return query.toLowerCase().match(/\S+/g) || []
+}
+
 function matchesSearch(server, query, filterId) {
   if (!matchesServerFilter(server, filterId)) return false
-  if (!query) return true
+  var terms = Array.isArray(query) ? query : searchTerms(query || "")
+  if (!terms.length) return true
+  return matchesTerms(searchText(server), terms)
+}
+
+function searchText(server) {
   return [server.name, server.framework, server.frameworkId, server.port,
     server.cwd, server.projectRoot, server.projectPath, server.gitBranch, server.localUrl, server.lanUrl, server.source, server.containerId]
-    .join(" ").toLowerCase().indexOf(query) !== -1
+    .join(" ").toLowerCase()
+}
+
+function matchesTerms(text, terms) {
+  return terms.every(function(term) {
+    // Keep "Project 3" distinct from every project listening on 3xxx.
+    if (terms.length > 1 && /^\d+$/.test(term)) return (text.match(/\d+/g) || []).includes(term)
+    return text.includes(term)
+  })
 }
 
 function compareServers(left, right, grouped) {
@@ -133,15 +154,25 @@ function compareServers(left, right, grouped) {
 }
 
 function projectGroups(servers, activeServers) {
+  return groupsFor(servers, projectContext(targets(activeServers || servers, true)))
+}
+
+function projectContext(projectTargets) {
   var roots = new Map()
   var targetsByRoot = new Map()
-  for (var row of targets(activeServers || servers, true)) {
+  for (var row of projectTargets) {
     if (!targetsByRoot.has(row.projectRoot)) targetsByRoot.set(row.projectRoot, new Set())
     targetsByRoot.get(row.projectRoot).add(Sources.key(row))
     if (!row.gitCommonDir) continue
     if (!roots.has(row.gitCommonDir)) roots.set(row.gitCommonDir, new Set())
     roots.get(row.gitCommonDir).add(row.projectRoot)
   }
+  return { roots: roots, targetsByRoot: targetsByRoot }
+}
+
+function groupsFor(servers, context) {
+  var roots = context.roots
+  var targetsByRoot = context.targetsByRoot
   var groups = Object.create(null)
   var rowsByRoot = new Map()
   for (var i = 0; i < servers.length; i++) {
@@ -160,4 +191,51 @@ function projectGroups(servers, activeServers) {
   }
   for (var [root, rows] of rowsByRoot) groups[root].count = countRows(rows)
   return groups
+}
+
+// ListModel.get() objects are live and can be invalidated by the next scan.
+// Copy the normalized roles once per published revision, outside QML bindings.
+function panelSnapshot(model) {
+  // syncServerModel already bounded and serialized each history.
+  var servers = modelRows(model).map(function(row) { return serverFields(row, row.memoryHistoryJson) })
+  var resources = servers.slice()
+  var projectTargets = servers.slice()
+  var entries = servers.map(function(server) {
+    var links = siteRows(server).map(function(site) {
+      if (site.containerId) {
+        resources.push(site)
+        if (site.backendInProject) projectTargets.push(site)
+      }
+      return { row: normalizeServer(site), text: searchText(site) }
+    })
+    return { row: server, text: searchText(server), links: links }
+  })
+  var context = projectContext(projectTargets)
+  return { entries: entries, resources: resources, context: context,
+    groups: groupsFor(servers, context), count: countRows(resources) }
+}
+
+function filterPanel(snapshot, query, filterId, grouped) {
+  var terms = searchTerms(query)
+  var rows = []
+  var firstMatch = -1
+  if (snapshot.grouped !== grouped) {
+    snapshot.entries.sort(function(a, b) { return compareServers(a.row, b.row, grouped) })
+    snapshot.grouped = grouped
+  }
+  for (var entry of snapshot.entries) {
+    if (!matchesServerFilter(entry.row, filterId)) continue
+    var matches = !terms.length || matchesTerms(entry.text, terms)
+    var start = rows.length
+    if (matches) rows.push(entry.row)
+    for (var link of entry.links) {
+      if (!matchesServerFilter(link.row, filterId) || (!matches && !matchesTerms(link.text, terms))) continue
+      if (rows.length === start) rows.push(entry.row)
+      rows.push(link.row)
+    }
+    // A non-matching proxy is context for its children, never the default target.
+    if (firstMatch < 0 && rows.length > start) firstMatch = matches ? start : start + 1
+  }
+  return { rows: rows, firstMatch: firstMatch, groups: groupsFor(rows, snapshot.context),
+    count: countRows(rows) }
 }

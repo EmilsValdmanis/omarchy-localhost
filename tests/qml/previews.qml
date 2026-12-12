@@ -110,7 +110,7 @@ ShellRoot {
               "Compose dependency health",
               "Live RAM usage & server trends",
               "Open locally, share over LAN",
-              "Quick search & keyboard navigation"
+              "Multi-term search & keyboard shortcuts"
             ]
             Row {
               required property string modelData
