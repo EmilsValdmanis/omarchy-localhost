@@ -15,6 +15,8 @@ Item {
   property string helperPath: ""
   property string ignoredPorts: ""
   property string alwaysIncludePorts: ""
+  readonly property var ignored: Ports.parsePortSet(ignoredPorts)
+  readonly property var alwaysInclude: Ports.parsePortSet(alwaysIncludePorts)
   property bool scanning: false
   property bool scanQueued: false
   property string queuedScanReason: ""
@@ -59,8 +61,6 @@ Item {
 
   function resolveMetadata(raw) {
     if (!discoveryEnabled) { finishScan(); return }
-    var ignored = Ports.parsePortSet(ignoredPorts)
-    var alwaysInclude = Ports.parsePortSet(alwaysIncludePorts)
     pendingListeners = source === "docker" ? [] : Discovery.parseSs(raw)
     var dockerResult = source === "docker" ? Discovery.classifyDockerPorts(raw, ignored, alwaysInclude)
       : { contexts: [], diagnostics: [], truncated: false }
@@ -83,7 +83,7 @@ Item {
       if (path) paths.add(path)
     }
     if (!processIds.size && !paths.size) {
-      cacheMetadata('{"ok":true,"processes":[]}', "")
+      applyMetadata({ processes: {}, projects: {} })
       return
     }
     metadataProcess.start([
@@ -92,11 +92,7 @@ Item {
     ])
   }
 
-  function cacheMetadata(raw, detail) {
-    var parsed = Discovery.parseProcessPayload(raw, currentUid)
-    if (!parsed.ok) addWarning(parsed.error || detail)
-    var ignored = Ports.parsePortSet(ignoredPorts)
-    var alwaysInclude = Ports.parsePortSet(alwaysIncludePorts)
+  function applyMetadata(parsed) {
     if (source === "docker") {
       for (let i = 0; i < pendingContexts.length; i++) {
         let context = pendingContexts[i]
@@ -298,7 +294,9 @@ Item {
     onCompleted: function(exitCode) {
       if (!root.discoveryEnabled) { root.finishScan(); return }
       if (exitCode !== 0 && !output) root.addWarning(errorOutput || "Process metadata is unavailable")
-      root.cacheMetadata(output, errorOutput)
+      let parsed = Discovery.parseProcessPayload(output, root.currentUid)
+      if (!parsed.ok) root.addWarning(parsed.error || errorOutput)
+      root.applyMetadata(parsed)
     }
   }
   CommandProcess {

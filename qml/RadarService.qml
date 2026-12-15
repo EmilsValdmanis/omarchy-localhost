@@ -2,7 +2,7 @@ import QtQuick
 import "Actions.js" as Actions
 import "Discovery.js" as Discovery
 import "Diagnostics.js" as Diagnostics
-import "Memory.js" as Memory
+import "Resources.js" as Resources
 import "Network.js" as Network
 import "Paths.js" as Paths
 import "Servers.js" as Servers
@@ -21,13 +21,10 @@ Item {
   onSkippedServiceSignatureChanged: publishServers()
   property string alwaysIncludePorts: ""
   property string selectedLanInterface: ""
-  property alias servers: serverModel
-  readonly property var resourceTargets: {
-    var currentRevision = revision
-    return Servers.targets(Servers.modelRows(serverModel))
-  }
+  property var catalog: []
+  property var servers: []
+  readonly property var resourceTargets: Servers.targets(catalog)
   readonly property int serverCount: Servers.countRows(resourceTargets)
-  property int revision: 0
   property string lanIp: ""
   property string lanInterface: ""
   property string lanSubnet: ""
@@ -54,9 +51,9 @@ Item {
   property int currentUid: -1
   property string routeWarning: ""
   property string resourceWarning: ""
+  property var systemCpu: ({})
   property var systemMemory: ({ totalBytes: -1, availableBytes: -1 })
   property var resourceByKey: ({})
-  property var memoryHistoryByKey: ({})
   property real lastNativeResourceScanMs: 0
   property real lastDockerResourceScanMs: 0
   property bool resourceRescanQueued: false
@@ -68,7 +65,6 @@ Item {
     String(Qt.resolvedUrl("../localhost_helper.py")).replace(/^file:\/\//, ""))
 
   signal actionFinished(string action, bool successful, string detail, string serverId)
-  ListModel { id: serverModel }
 
   function arraysEqual(left, right) { return JSON.stringify(left || []) === JSON.stringify(right || []) }
 
@@ -76,7 +72,7 @@ Item {
     if (!nativeDiscovery || !dockerDiscovery) return
     var entries = nativeDiscovery.readyContexts.concat(includeDocker ? dockerDiscovery.readyContexts : [])
     var nextServers = []
-    var activeKeys = {}
+    var ids = new Set()
     var servicePorts = Object.create(null)
     for (let i = 0; i < entries.length; i++) {
       let entry = entries[i]
@@ -87,47 +83,44 @@ Item {
         servicePorts[server.serviceKey].push(server.port)
         continue
       }
-      let key = Sources.key(server)
-      activeKeys[key] = true
-      server.memoryBytes = resourceByKey[key] === undefined ? -1 : resourceByKey[key]
-      server.memoryHistory = memoryHistoryByKey[key] || []
-      let sites = entry.context.sites || []
-      if (sites.length) server.sitesJson = JSON.stringify(sites.map(function(site) {
-        if (!site.backend) return site
-        let backendKey = "docker:" + site.backend.containerId
-        activeKeys[backendKey] = true
-        return Object.assign({}, site, {
-          memoryBytes: resourceByKey[backendKey],
-          memoryHistory: memoryHistoryByKey[backendKey]
-        })
-      }))
-      nextServers.push(server)
+      if (ids.has(server.id)) continue
+      ids.add(server.id)
+      nextServers.push(Servers.normalizeServer(server))
     }
-    var nextResources = {}
-    var nextHistory = {}
-    for (let key in activeKeys) {
-      if (resourceByKey[key] !== undefined) nextResources[key] = resourceByKey[key]
-      if (memoryHistoryByKey[key]) nextHistory[key] = memoryHistoryByKey[key]
-    }
-    resourceByKey = nextResources
-    memoryHistoryByKey = nextHistory
     nextServers.sort(function(a, b) { return a.port - b.port || a.name.toLowerCase().localeCompare(b.name.toLowerCase()) })
-    if (Servers.syncServerModel(serverModel, nextServers)) revision++
+    if (!arraysEqual(catalog, nextServers)) {
+      catalog = nextServers
+      let retained = {}
+      for (let server of resourceTargets) {
+        let key = Sources.key(server)
+        retained[key] = resourceByKey[key]
+      }
+      resourceByKey = retained
+      publishResources()
+    }
     var nextDiagnostics = nativeDiscovery.diagnostics.concat(includeDocker ? dockerDiscovery.diagnostics : [])
     nextDiagnostics.sort(function(a, b) { return a.port - b.port || String(a.process).localeCompare(String(b.process)) })
     nextDiagnostics = Diagnostics.serviceEntries(skippedServices, servicePorts).concat(nextDiagnostics)
     if (!arraysEqual(diagnostics, nextDiagnostics)) diagnostics = nextDiagnostics
-    var nextWarnings = dependencyWarnings.concat(routeWarning ? [routeWarning] : [],
-      resourceWarning ? [resourceWarning] : [], nativeDiscovery.warnings, includeDocker ? dockerDiscovery.warnings : [])
-    nextWarnings = nextWarnings.filter(function(value, index, all) { return all.indexOf(value) === index })
-    if (!arraysEqual(warnings, nextWarnings)) warnings = nextWarnings
     var listeners = nativeDiscovery.listenerCount
     var candidates = nativeDiscovery.candidateCount + (includeDocker ? dockerDiscovery.candidateCount : 0)
-    var browserReady = nextServers.filter(function(server) { return !!server.localUrl || server.sitesJson !== "[]" }).length
+    var browserReady = nextServers.filter(function(server) { return !!server.localUrl || server.sites.length > 0 }).length
     scanSummary = listeners + " owned listener" + (listeners === 1 ? "" : "s")
       + " · " + candidates + " candidate" + (candidates === 1 ? "" : "s")
       + " · " + browserReady + " browser-ready"
+    publishWarnings()
     sampleResources(false)
+  }
+
+  function publishResources() {
+    servers = catalog.map(function(server) { return Servers.withResources(server, resourceByKey) })
+  }
+
+  function publishWarnings() {
+    var messages = dependencyWarnings.concat(routeWarning ? [routeWarning] : [],
+      resourceWarning ? [resourceWarning] : [], nativeDiscovery.warnings, includeDocker ? dockerDiscovery.warnings : [])
+    var unique = Array.from(new Set(messages))
+    if (!arraysEqual(warnings, unique)) warnings = unique
   }
 
   function refresh(reason = "manual") { scan(reason); sampleResources(true) }
@@ -163,20 +156,20 @@ Item {
         lastNativeResourceScanMs = now
         nextResources = Object.assign({}, resourceByKey)
         for (let k = 0; k < keys.length; k++)
-          if (Sources.belongsTo(keys[k], "process") && nextResources[keys[k]] === undefined) nextResources[keys[k]] = -1
+          if (Sources.belongsTo(keys[k], "process") && nextResources[keys[k]] === undefined) nextResources[keys[k]] = null
         resourceProcess.start(["python3", helperPath, "resources", "--pids", Array.from(pids).join(","), "--uid", String(currentUid)])
       }
     }
     if (source !== "process" && includeDocker && containers.size
         && (force || missingDocker || now - lastDockerResourceScanMs >= dockerResourceIntervalMs)) {
-      if (dockerMemoryProcess.busy) {
+      if (dockerResourceProcess.busy) {
         if (force || missingDocker) dockerResourceRescanQueued = true
       } else {
         lastDockerResourceScanMs = now
         if (!nextResources) nextResources = Object.assign({}, resourceByKey)
         for (let d = 0; d < keys.length; d++)
-          if (Sources.belongsTo(keys[d], "docker") && nextResources[keys[d]] === undefined) nextResources[keys[d]] = -1
-        dockerMemoryProcess.start(["python3", helperPath, "resources", "--pids", "", "--uid", String(currentUid),
+          if (Sources.belongsTo(keys[d], "docker") && nextResources[keys[d]] === undefined) nextResources[keys[d]] = null
+        dockerResourceProcess.start(["python3", helperPath, "resources", "--pids", "", "--uid", String(currentUid),
           "--containers", Array.from(containers).join(","), "--no-system"])
       }
     }
@@ -185,32 +178,25 @@ Item {
 
   function finishResourceSample(raw, docker, exitCode) {
     if (docker && !includeDocker) return
-    var parsed = Memory.parseResourcePayload(raw, currentUid)
+    var parsed = Resources.parseResourcePayload(raw, currentUid, resourceByKey)
     var successful = exitCode === 0 && parsed.ok
     var source = docker ? "docker" : "process"
     var nextResources = Object.assign({}, resourceByKey)
-    var nextHistory = Object.assign({}, memoryHistoryByKey)
+    var rowsChanged = false
     for (let key in nextResources) {
-      if (Sources.belongsTo(key, source) && (!successful || parsed.memory[key] === undefined)) {
-        nextResources[key] = -1
-        nextHistory[key] = []
-      }
+      if (!Sources.belongsTo(key, source)) continue
+      let sample = successful ? parsed.samples[key] || null : null
+      if (sample || nextResources[key]) rowsChanged = true
+      nextResources[key] = sample
     }
     if (!docker) {
+      systemCpu = successful ? Resources.systemCpuSample(parsed.systemCpu, systemCpu) : {}
       systemMemory = successful ? parsed.systemMemory : { totalBytes: -1, availableBytes: -1 }
-      resourceWarning = successful ? "" : "RAM sampling is unavailable"
-    }
-    if (successful) {
-      for (let key in parsed.memory) {
-        if (!Sources.belongsTo(key, source)) continue
-        let bytes = parsed.memory[key]
-        nextResources[key] = bytes
-        nextHistory[key] = bytes < 0 ? [] : (nextHistory[key] || []).concat([bytes]).slice(-Memory.HISTORY_LIMIT)
-      }
+      resourceWarning = successful ? "" : "CPU and RAM sampling is unavailable"
     }
     resourceByKey = nextResources
-    memoryHistoryByKey = nextHistory
-    publishServers()
+    if (rowsChanged) publishResources()
+    if (!docker) publishWarnings()
     if (docker ? dockerResourceRescanQueued : resourceRescanQueued) {
       if (docker) dockerResourceRescanQueued = false
       else resourceRescanQueued = false
@@ -251,7 +237,7 @@ Item {
 
   function stopProject(projectRoot) {
     if (actionBusy) return false
-    var targets = Actions.projectStopTargets(Servers.modelRows(serverModel), projectRoot)
+    var targets = Actions.projectStopTargets(servers, projectRoot)
     if (!targets.length) return false
     stoppingProjectRoot = projectRoot
     projectStopQueue = targets
@@ -417,7 +403,7 @@ Item {
     onCompleted: function(exitCode) { root.finishResourceSample(output, false, exitCode) }
   }
   CommandProcess {
-    id: dockerMemoryProcess
+    id: dockerResourceProcess
     onCompleted: function(exitCode) { root.finishResourceSample(output, true, exitCode) }
   }
 

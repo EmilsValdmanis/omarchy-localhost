@@ -3,11 +3,11 @@
 [![Built for Omarchy](https://raw.githubusercontent.com/tcballard/omarchy-badges/75975e5b5bf75e7ede3764bcd2950046f7abfe2c/badges/v1/omarchy-plugin.svg)](https://github.com/tcballard/omarchy-badges)
 
 Find your running dev servers in the Omarchy bar. Open the right worktree in
-your browser, see what’s using RAM, or scan a QR code to try a change on your
+your browser, see what’s using CPU and RAM, or scan a QR code to try a change on your
 phone. Localhost discovers native HTTP and HTTPS servers and published Docker
 ports automatically.
 
-![Localhost showing two Git worktrees, server RAM usage, and a QR code for phone sharing](preview.png)
+![Localhost showing two Git worktrees, server CPU and RAM trends, and a QR code for phone sharing](preview.png)
 
 Preview theme and wallpaper by Erik Johansson. [Motion Blur](https://github.com/erikrjohansson/omarchy-motion-blur-theme) · [Credits](THIRD_PARTY_NOTICES.md)
 
@@ -35,8 +35,21 @@ projects, branches, frameworks, hostnames and ports. Combine terms in any order,
 like `atlas web` or `3002 checkout`. Press `Enter` to open the first match.
 
 Click a port or double-click a row to open it. Select a row to use **Copy**
-or **QR** in the bottom toolbar. Each row shows the server's RAM usage and
-history. Hover over a project in the RAM bar to see its total.
+or **QR** in the bottom toolbar.
+
+The CPU and RAM bars cover all detected servers, even when you filter the
+list. Hover over a colored segment to see a project's share. The remaining
+segments show other apps and the system, then idle CPU or available RAM.
+Ports and aliases for the same process or container count once.
+
+The **CPU overview** shows how much of the whole machine your servers use
+and how much is busy overall. The **RAM overview** shows server usage and
+total installed memory. Docker and native samples refresh at different times,
+so their combined CPU reading can briefly exceed the system reading.
+
+Each server row shows CPU and RAM trends for up to 30 samples. In a row,
+**100% CPU means one fully used core**. On an eight-core machine, that’s
+12.5% in the overview. Native CPU readings appear after two samples.
 
 Use `↑`/`↓` or `j`/`k` to select a row and `←`/`→` or `h`/`l` to choose a
 toolbar action. `Enter` runs the selected action. Moving to a different server
@@ -84,10 +97,10 @@ Probes use the `omarchy-localhost` user agent.
   For the DDEV router, `ddev list -j` supplies URLs
   for running projects, including `*.ddev.site`. Site probes connect over loopback.
   Select a site to open or copy its URL. Caddy routes with a single identifiable
-  Docker backend show the app's RAM history and let you restart or stop its
+  Docker backend show the app's CPU and RAM history and let you restart or stop its
   container. The parent controls the proxy itself. Project-wide stops include
   backends from the same Compose project.
-  Child rows also show RAM history for literal root Nginx proxy_pass and Apache
+  Child rows also show CPU and RAM history for literal root Nginx proxy_pass and Apache
   ProxyPass routes, Traefik Host routers with one identifiable port-labeled Docker
   service, and DDEV projects with an identifiable web container on the router network.
   Aliases share the container sample. These child rows offer Open and Copy.

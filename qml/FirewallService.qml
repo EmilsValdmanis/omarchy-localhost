@@ -43,7 +43,10 @@ Item {
     noticeRequested("LAN access was not changed", false)
   }
 
-  function refresh() { if (!rulesProcess.busy) rulesProcess.start() }
+  function refresh() {
+    if (rulesProcess.busy) rulesProcess.refreshPending = true
+    else rulesProcess.start()
+  }
 
   function remove(rule) {
     if (!rule || mutationBusy) return
@@ -82,11 +85,16 @@ Item {
   CommandProcess {
     id: rulesProcess
     objectName: "firewallRulesProcess"
+    property bool refreshPending: false
     command: Firewall.statusCommand
     onCompleted: function(exitCode) {
       var status = Firewall.parseStatus(output, exitCode)
       root.rulesUnreadable = status.unreadable
       root.managedRules = status.managedRules
+      if (refreshPending) {
+        refreshPending = false
+        start()
+      }
     }
   }
 

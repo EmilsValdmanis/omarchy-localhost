@@ -26,10 +26,10 @@ BarWidget {
   readonly property string countLabel: showServerCount && serverCount > 0 ? String(serverCount) : ""
   readonly property string glyph: "\uf0ac"
   readonly property bool showWhenEmpty: setting("showWhenEmpty", false)
+  readonly property var includedPorts: Ports.parsePortSet(radar.alwaysIncludePorts)
   readonly property bool hasManagedSkippedPorts: {
-    var included = Ports.parsePortSet(setting("alwaysIncludePorts", ""))
     return radar.diagnostics.some(function(entry) {
-      return entry.reason === Diagnostics.REASONS.ignored || entry.serviceKey || included[entry.port] === true
+      return entry.reason === Diagnostics.REASONS.ignored || entry.serviceKey || includedPorts[entry.port] === true
     })
   }
   readonly property bool opened: card.open
@@ -91,12 +91,7 @@ BarWidget {
 
   function showQr(server) {
     card.open = false
-    var payload = JSON.stringify({
-      name: server.name,
-      framework: server.framework,
-      url: server.lanUrl,
-      port: server.port
-    })
+    var payload = JSON.stringify({ name: server.name, url: server.lanUrl })
     Qt.callLater(function() {
       Quickshell.execDetached(["omarchy-shell", "shell", "summon", root.moduleName, payload])
     })
@@ -111,22 +106,17 @@ BarWidget {
     firewall.requestQr(server, setting("authorizeFirewallForQr", true))
   }
 
-  function openPanel() {
+  function open() {
     card.open = true
     radar.scan()
     firewall.refresh()
   }
 
-  function closePanel() { card.open = false }
-  function togglePanel() {
-    if (card.open) closePanel()
-    else openPanel()
+  function close() { card.open = false }
+  function toggle() {
+    if (card.open) close()
+    else open()
   }
-
-  // Bar actions operate on the widget that the shell or mouse selected.
-  function open() { openPanel() }
-  function close() { closePanel() }
-  function toggle() { togglePanel() }
 
   // One IPC target is shared by the bar widgets on every monitor.
   function ipcPanel(host, focusedScreen = Hyprland.focusedMonitor?.name) {
@@ -183,8 +173,7 @@ BarWidget {
     function refresh(): string { radar.refresh(); firewall.refresh(); return "ok" }
     function status(): string {
       var detectedServers = []
-      for (let index = 0; index < radar.servers.count; index++) {
-        let server = radar.servers.get(index)
+      for (let server of radar.servers) {
         detectedServers.push({
           id: server.serverId,
           name: server.name,
@@ -192,7 +181,7 @@ BarWidget {
           port: server.port,
           cwdDeleted: server.cwdDeleted,
           localUrl: server.localUrl,
-          sites: JSON.parse(server.sitesJson),
+          sites: server.sites,
           lanUrl: server.lanUrl,
           lanInterface: server.lanInterface,
           lanSubnet: server.lanSubnet,
@@ -242,7 +231,7 @@ BarWidget {
       if (mouseButton === Qt.RightButton) {
         radar.refresh()
         firewall.refresh()
-      } else root.togglePanel()
+      } else root.toggle()
     }
 
     Column {
@@ -287,9 +276,8 @@ BarWidget {
       anchors.fill: parent
       panelActive: card.open
       servers: radar.servers
-      revision: radar.revision
+      systemCpu: radar.systemCpu
       systemMemory: radar.systemMemory
-      lanIp: radar.lanIp
       notice: root.notice
       noticeUrgent: root.noticeUrgent
       failedRestart: radar.failedRestart
@@ -298,15 +286,14 @@ BarWidget {
       scanError: radar.scanError
       warnings: radar.warnings
       diagnostics: radar.diagnostics
-      includedPorts: Ports.parsePortSet(root.setting("alwaysIncludePorts", ""))
-      scanSummary: radar.scanSummary
+      includedPorts: root.includedPorts
       scanning: radar.scanning
       firewallRules: firewall.managedRules
       firewallBusy: firewall.mutationBusy
       forceStopServerId: currentServer && radar.forceStopSourceKeys[Sources.key(currentServer)]
         ? currentServer.serverId : ""
 
-      onCloseRequested: root.closePanel()
+      onCloseRequested: root.close()
       onIncludePortRequested: function(port) { root.setPortIncluded(port, true) }
       onSkipPortRequested: function(port) { root.setPortIncluded(port, false) }
       onSkipServiceRequested: function(server) { root.setServiceSkipped(server.serviceKey, server.serviceName, server.cwd, true) }

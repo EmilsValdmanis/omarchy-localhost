@@ -22,7 +22,6 @@ ShellRoot {
       when: true
       property string output: Quickshell.env("LOCALHOST_PREVIEW_DIR")
 
-      ListModel { id: servers }
       PluginUi.QrService { id: qr }
 
       component Copy: Text {
@@ -108,7 +107,7 @@ ShellRoot {
               "Automatic server & framework detection",
               "Git branches for active worktrees",
               "Compose dependency health",
-              "Live RAM usage & server trends",
+              "Live CPU & RAM trends",
               "Open locally, share over LAN",
               "Multi-term search & keyboard shortcuts"
             ]
@@ -171,10 +170,8 @@ ShellRoot {
             id: panel
             anchors.fill: parent
             anchors.margins: Style.spacing.popupPadding
-            servers: servers
+            systemCpu: ({ cores: 4, percent: 56.4 })
             systemMemory: ({ totalBytes: 16 * 1073741824, availableBytes: 2.7 * 1073741824 })
-            lanIp: "192.168.1.42"
-            scanSummary: "6 browser-ready servers"
           }
         }
       }
@@ -203,18 +200,28 @@ ShellRoot {
           [0.96, 0.98, 1.01, 1.00, 0.98, 1.02, 1.01, 1],
           [1.10, 1.07, 1.08, 1.04, 1.03, 1.02, 1.01, 1]
         ]
+        var cpuTrends = [
+          [4, 9, 62, 19, 8, 41, 28, 12.5],
+          [0, 0, 4, 0, 0, 0, 1, 0.3],
+          [13, 16, 10, 52, 33, 8, 10, 6.2],
+          [8, 14, 58, 106, 82, 89, 143, 126],
+          [5, 37, 14, 6, 24, 8, 6, 3.8],
+          [0, 0, 3, 0, 10, 0, 0, 0]
+        ]
         // Fixed process identities spread the demo hues around the theme accent.
         // Sequential fallback IDs hash into almost identical teal/pink pairs.
         var processIds = [4124, 4203, 4268, 4102, 4249, 4289]
+        var servers = []
         for (var i = 0; i < demo.length; i++) {
           var row = demo[i]
-          servers.append(Servers.normalizeServer({
+          servers.push(Servers.normalizeServer({
             serverId: "demo-" + i, name: row[0], framework: row[1], frameworkId: row[2],
             pid: i === 2 ? 0 : processIds[i], startTime: i === 2 ? 0 : 100,
             source: i === 2 ? "docker" : "process", containerId: i === 2 ? "aebcde000033" : "",
             dependencyStates: i === 2 ? "api running\npostgres healthy\nredis exited" : "",
             port: row[3], projectRoot: "/work/" + row[4], projectPath: row[5],
             gitCommonDir: "/work/atlas/.git", gitBranch: row[4] === "atlas" ? "main" : "checkout-redesign",
+            cpuPercent: cpuTrends[i][7], cpuHistory: cpuTrends[i],
             memoryBytes: [445, 186, 92, 612, 205, 150][i] * 1048576,
             memoryHistory: trends[i].map(function(factor) {
               return Math.round([445, 186, 92, 612, 205, 150][i] * factor * 1048576)
@@ -223,10 +230,10 @@ ShellRoot {
             localUrl: "http://localhost:" + row[3], lanUrl: "http://192.168.1.42:" + row[3]
           }))
         }
+        panel.servers = servers
         panel.rebuildFilteredModel()
-        panel.revision++
         // A preview-only easter egg for anyone who scans the marketplace image.
-        qr.open(JSON.stringify({ name: "Atlas / web", framework: "TanStack Start", url: "https://youtu.be/oHg5SJYRHA0" }))
+        qr.open(JSON.stringify({ name: "Atlas / web", url: "https://youtu.be/oHg5SJYRHA0" }))
         mouseMove(tests, 1590, 890)
         wait(300)
       }
@@ -238,8 +245,8 @@ ShellRoot {
         compare(panel.groups["/work/atlas"].branch, "main")
         compare(panel.groups["/work/worktrees/atlas"].branch, "checkout-redesign")
         var hues = []
-        for (var index = 0; index < servers.count; index++) {
-          var hue = panel.colorForServer(servers.get(index)).hslHue
+        for (var index = 0; index < panel.servers.length; index++) {
+          var hue = panel.colorForServer(panel.servers[index]).hslHue
           for (var previous = 0; previous < hues.length; previous++) {
             var distance = Math.abs(hue - hues[previous])
             verify(Math.min(distance, 1 - distance) > 0.12, "demo server colors are distinct")

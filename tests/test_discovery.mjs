@@ -104,13 +104,11 @@ test("parses verified process metadata from the helper", () => {
     processes: {
       410: {
         pid: 410,
-        uid: 1000,
         command: "node app.js",
         argv: ["node", "app.js"],
         project: {},
         cwd: "/work/app",
         cwdDeleted: false,
-        executable: "/usr/bin/node",
         startTime: 991,
         restartAvailable: false,
         restartReason: "",
@@ -123,7 +121,7 @@ test("parses verified process metadata from the helper", () => {
 })
 
 test("extracts declared ports", () => {
-  assert.deepEqual(plain(Discovery.declaredPorts("vite --port 3000 --listen-port=4000 -p5000")), [3000, 4000, 5000])
+  assert.deepEqual(plain(Discovery.declaredPorts(["vite", "--port", "3000", "--listen-port=4000", "-p5000"])), [3000, 4000, 5000])
 })
 
 test("a deleted cwd retains the same launch's project and skip identity across scans", () => {
@@ -156,10 +154,10 @@ test("excludes named worker processes independently of their port flag", () => {
 })
 
 test("port hints parse addresses and positional ports, not unrelated numeric options", () => {
-  assert.deepEqual(plain(Discovery.declaredPorts("gunicorn app:app --bind=0.0.0.0:4567 --workers 4")), [4567])
-  assert.deepEqual(plain(Discovery.declaredPorts("php -S [::]:8082")), [8082])
-  assert.deepEqual(plain(Discovery.declaredPorts("python -m http.server 8010 --bind 127.0.0.1")), [8010])
-  assert.deepEqual(plain(Discovery.declaredPorts("custom --port 70000 --timeout 3000")), [])
+  assert.deepEqual(plain(Discovery.declaredPorts(["gunicorn", "app:app", "--bind=0.0.0.0:4567", "--workers", "4"])), [4567])
+  assert.deepEqual(plain(Discovery.declaredPorts(["php", "-S", "[::]:8082"])), [8082])
+  assert.deepEqual(plain(Discovery.declaredPorts(["python", "-m", "http.server", "8010", "--bind", "127.0.0.1"])), [8010])
+  assert.deepEqual(plain(Discovery.declaredPorts(["custom", "--port", "70000", "--timeout", "3000"])), [])
 })
 
 test("debugger and database listeners are excluded unless explicitly included", () => {
@@ -167,7 +165,7 @@ test("debugger and database listeners are excluded unless explicitly included", 
   const process = { command: "node --inspect app.js", cwd: "/work/app" }
   assert.deepEqual(plain(Discovery.classifyListeners(listeners, { 410: process }).contexts).map(row => row.listener.port), [3000])
   assert.deepEqual(plain(Discovery.classifyListeners(listeners, { 410: process }, {}, { 9229: true }).contexts).map(row => row.listener.port), [3000, 9229])
-  assert.deepEqual(plain(Discovery.inspectorPorts("node --inspect-brk=127.0.0.1:9230 app.js")), [9230])
+  assert.deepEqual(plain(Discovery.inspectorPorts(["node", "--inspect-brk=127.0.0.1:9230", "app.js"])), [9230])
   assert.equal((Discovery.classifyListeners([listener(4567)], { [listener(4567).pid]: { command: "custom-server --port 4567", cwd: "/work/app" } }).contexts.length > 0), true)
 })
 
@@ -314,7 +312,6 @@ test("discovers published Docker Compose HTTP ports", () => {
     },
     process: {
       pid: 0,
-      uid: -1,
       command: "node-backend api app api-app-1",
       cwd: "/work/betterat/apps/api",
     },
@@ -365,7 +362,6 @@ test("does not HTTP-probe remapped database ports", () => {
     },
     process: {
       pid: 0,
-      uid: -1,
       command: "rabbitmq:management api queue queue-1",
       cwd: "/work/api",
     },
@@ -552,4 +548,12 @@ test("successful and failed probe caches both expire", () => {
   assert.deepEqual(plain(plan.schemes), { [ids[0]]: "http" })
   assert.deepEqual(plain(plan.pending), plain([contexts[1], contexts[3]]))
   assert.equal(Discovery.probePlan(contexts, cache, 101).pending.length, 4)
+})
+
+test("verified argv keeps quoted flag-like arguments separate from inspector options", () => {
+  const processes = { 410: { pid: 410, cwd: "/work", command: "node --inspect=9229",
+    argv: ["node", "app.js", "--title=demo --inspect=9229", "--inspect=9230"] } }
+  const result = Discovery.classifyListeners([listener(9229), listener(9230)], processes)
+  assert.deepEqual(plain(result.contexts.map(row => row.listener.port)), [9229])
+  assert.deepEqual(plain(result.diagnostics.map(row => row.reason)), ["debugger"])
 })

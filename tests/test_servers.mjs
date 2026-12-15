@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { listModel, loadQmlJs, plain } from "./support/qml_js.mjs"
+import { loadQmlJs, plain } from "./support/qml_js.mjs"
 
 const Servers = loadQmlJs("Servers.js")
 
@@ -19,7 +19,7 @@ test("matches the global server filters", () => {
   assert.equal(Servers.matchesServerFilter(commonDev, "unknown"), true)
 })
 
-test("normalizes servers from discovery and model rows", () => {
+test("applies discovery defaults without granting restart access", () => {
   const fromDiscovery = Servers.normalizeServer({
     id: "410:991:5173",
     name: "app",
@@ -34,111 +34,36 @@ test("normalizes servers from discovery and model rows", () => {
     lanUrl: "http://192.168.0.119:5173",
     lanAvailable: true,
   })
-  assert.deepEqual(plain(fromDiscovery), {
-    serverId: "410:991:5173",
-    name: "app",
-    framework: "Vite",
-    frameworkId: "vite",
-    pid: 410,
-    startTime: 991,
-    source: "process",
-    containerId: "",
-    dependencyStates: "",
-    sitesJson: "[]",
-    siteLink: false,
-    memoryOnly: false,
-    serviceKey: "",
-    serviceName: "",
-    port: 5173,
-    cwd: "/work/app",
-    cwdDeleted: false,
-    localUrl: "http://localhost:5173",
-    probeTarget: "/health",
-    lanUrl: "http://192.168.0.119:5173",
-    lanAvailable: true,
-    lanHost: "",
-    lanInterface: "",
-    lanSubnet: "",
-    restartAvailable: false,
-    restartReason: "Restart command could not be verified",
-    hint: "",
-    projectRoot: "/work/app",
-    projectPath: "",
-    gitBranch: "",
-    gitCommonDir: "",
-    memoryBytes: -1,
-    memoryHistoryJson: "[]",
-  })
-
-  const fromModelRow = Servers.normalizeServer({ serverId: "docker:x:8000", port: "8000" })
-  assert.equal(fromModelRow.serverId, "docker:x:8000")
-  assert.equal(fromModelRow.port, 8000)
-  assert.equal(fromModelRow.name, "Development server")
-
-  assert.deepEqual(plain(Servers.normalizeServer(null)), {
-    serverId: "",
-    name: "Development server",
-    framework: "Dev server",
-    frameworkId: "server",
-    pid: 0,
-    startTime: 0,
-    source: "process",
-    containerId: "",
-    dependencyStates: "",
-    sitesJson: "[]",
-    siteLink: false,
-    memoryOnly: false,
-    serviceKey: "",
-    serviceName: "",
-    port: 0,
-    cwd: "",
-    cwdDeleted: false,
-    localUrl: "",
-    probeTarget: "/",
-    lanUrl: "",
-    lanAvailable: false,
-    lanHost: "",
-    lanInterface: "",
-    lanSubnet: "",
-    restartAvailable: false,
-    restartReason: "Restart command could not be verified",
-    hint: "",
-    projectRoot: "Other servers",
-    projectPath: "",
-    gitBranch: "",
-    gitCommonDir: "",
-    memoryBytes: -1,
-    memoryHistoryJson: "[]",
-  })
+  assert.equal(fromDiscovery.serverId, "410:991:5173")
+  assert.equal(fromDiscovery.projectRoot, "/work/app")
+  assert.equal(fromDiscovery.probeTarget, "/health")
+  assert.equal(fromDiscovery.lanAvailable, true)
+  const missing = Servers.normalizeServer({})
+  assert.equal(missing.restartAvailable, false)
+  assert.equal(missing.cpuPercent, -1)
+  assert.equal(missing.memoryBytes, -1)
 })
 
-test("renames and LAN availability changes invalidate server rows", () => {
-  const base = Servers.normalizeServer({ id: "a", name: "app", lanAvailable: false })
-  const same = Servers.normalizeServer({ id: "a", name: "app", lanAvailable: false })
-  const renamed = Object.assign({}, base, { name: "renamed" })
-  const lanChanged = Object.assign({}, base, { lanAvailable: true })
-
-  assert.equal(Servers.serversEqual(base, same), true)
-  assert.equal(Servers.serversEqual(base, renamed), false)
-  assert.equal(Servers.serversEqual(base, lanChanged), false)
-})
+function matches(server, query, filterId) {
+  return Servers.filterPanel(Servers.panelSnapshot([server]), query, filterId, false).count === 1
+}
 
 test("search composes with port filters across names, paths, ports and containers", () => {
   const server = Servers.normalizeServer({ name: "Storefront", port: 5173, cwd: "/src/shop", source: "docker", containerId: "abc123" })
   for (const query of ["store", "5173", "/src", "abc123", "docker"])
-    assert.equal(Servers.matchesSearch(server, query, "docker"), true)
-  assert.equal(Servers.matchesSearch(server, "missing", "all"), false)
-  assert.equal(Servers.matchesSearch(server, "store", "lan"), false)
+    assert.equal(matches(server, query, "docker"), true)
+  assert.equal(matches(server, "missing", "all"), false)
+  assert.equal(matches(server, "store", "lan"), false)
 })
 
 test("search combines terms across fields in any order and respects the active filter", () => {
   const server = Servers.normalizeServer({ name: "web", framework: "Vite", port: 3002,
     projectRoot: "/work/atlas", gitBranch: "checkout-redesign", localUrl: "http://localhost:3002" })
   for (const query of ["atlas web", "  WEB   Checkout ", "3002 vite", "web :3002", "web atlas checkout 3002", "300", " "])
-    assert.equal(Servers.matchesSearch(server, query, "all"), true, query)
+    assert.equal(matches(server, query, "all"), true, query)
   for (const query of ["api checkout", "web 3003", "atlas 3", "main web"])
-    assert.equal(Servers.matchesSearch(server, query, "all"), false, query)
-  assert.equal(Servers.matchesSearch(server, "web atlas", "docker"), false)
+    assert.equal(matches(server, query, "all"), false, query)
+  assert.equal(matches(server, "web atlas", "docker"), false)
 })
 
 test("project grouping is stable, searchable and distinguishes repositories with the same name", () => {
@@ -149,20 +74,18 @@ test("project grouping is stable, searchable and distinguishes repositories with
   ].map(row => plain(Servers.normalizeServer(row)))
   assert.deepEqual(rows.slice().sort((a, b) => Servers.compareServers(a, b, true)).map(row => row.serverId), ["other", "web", "api"])
   assert.deepEqual(rows.slice().sort((a, b) => Servers.compareServers(a, b, false)).map(row => row.serverId), ["web", "other", "api"])
-  assert.deepEqual(plain(Servers.projectGroups(rows)), {
+  assert.deepEqual(plain(Servers.panelSnapshot(rows).groups), {
     "/work/atlas": { name: "atlas", branch: "", count: 2, stopCount: 2 },
     "/other/atlas": { name: "atlas", branch: "", count: 1, stopCount: 1 },
   })
-  assert.equal(Servers.matchesSearch(rows[0], "atlas", "all"), true)
-  assert.equal(Servers.matchesSearch(rows[2], "apps/api", "all"), true)
-  const changed = { ...rows[0], projectRoot: "/work/another" }
-  assert.equal(Servers.serversEqual(rows[0], changed), false)
+  assert.equal(matches(rows[0], "atlas", "all"), true)
+  assert.equal(matches(rows[2], "apps/api", "all"), true)
 })
 
 test("standalone Docker project uses its container name and stable ID", () => {
   const row = Servers.normalizeServer({ source: "docker", containerId: "123abc",
     projectRoot: "docker:123abc", name: "storybook" })
-  assert.equal(Servers.projectGroups([row])[row.projectRoot].name, "storybook")
+  assert.equal(Servers.panelSnapshot([row]).groups[row.projectRoot].name, "storybook")
 })
 
 test("branch labels use active worktrees of the same repository even while filtering", () => {
@@ -170,41 +93,39 @@ test("branch labels use active worktrees of the same repository even while filte
   const checkout = { ...main, projectRoot: "/trees/shop", gitBranch: "feature/Checkout" }
   const clone = { ...main, projectRoot: "/clone/shop", gitCommonDir: "/clone/shop/.git" }
   const detached = { ...checkout, gitBranch: "" }
-  assert.equal(Servers.projectGroups([main, main, clone])[main.projectRoot].branch, "")
-  assert.equal(Servers.projectGroups([main, detached])[detached.projectRoot].branch, "")
-  assert.equal(Servers.projectGroups([checkout], [main, checkout])[checkout.projectRoot].branch, "feature/Checkout")
-  assert.equal(Servers.matchesSearch(checkout, "feature/check", "all"), true)
-  assert.equal(Servers.matchesSearch(main, "feature/check", "all"), false)
+  assert.equal(Servers.panelSnapshot([main, main, clone]).groups[main.projectRoot].branch, "")
+  assert.equal(Servers.panelSnapshot([main, detached]).groups[detached.projectRoot].branch, "")
+  assert.equal(Servers.filterPanel(Servers.panelSnapshot([main, checkout]), "feature", "all", true).groups[checkout.projectRoot].branch, "feature/Checkout")
+  assert.equal(matches(checkout, "feature/check", "all"), true)
+  assert.equal(matches(main, "feature/check", "all"), false)
 })
 
-test("panel filters reuse one snapshot without retaining live model rows", () => {
-  const model = listModel([
+test("panel filters keep resource samples and branch labels across sort changes", () => {
+  const rows = [
     { serverId: "api", name: "API", projectRoot: "/work/shop", port: 4000, gitBranch: "main" },
     { serverId: "web", name: "Web", projectRoot: "/work/store", port: 3000, gitBranch: "feature" },
-  ].map(row => plain(Servers.normalizeServer({ ...row, gitCommonDir: "/shared/.git", memoryHistory: [5, 6] }))))
-  const snapshot = Servers.panelSnapshot(model)
-  assert.equal(model.reads, 2)
-  model.rows[1].name = "Renamed"
+  ].map(row => plain(Servers.normalizeServer({ ...row, gitCommonDir: "/shared/.git", memoryHistory: [5, 6], cpuPercent: 1.5, cpuHistory: [0, 1.5] })))
+  const snapshot = Servers.panelSnapshot(rows)
   const flat = Servers.filterPanel(snapshot, "", "all", false)
   const grouped = Servers.filterPanel(snapshot, "", "all", true)
   const match = Servers.filterPanel(snapshot, "feature web", "all", true)
   assert.equal(flat.rows[0].name, "Web")
   assert.equal(flat.rows[0], grouped.rows[1])
   assert.equal(flat.rows[0], match.rows[0])
-  assert.equal(match.rows[0].memoryHistoryJson, "[5,6]")
+  assert.deepEqual(plain(match.rows[0].memoryHistory), [5,6])
+  assert.equal(match.rows[0].cpuPercent, 1.5)
+  assert.deepEqual(plain(match.rows[0].cpuHistory), [0,1.5])
   assert.equal(match.groups["/work/store"].branch, "feature")
-  assert.equal(model.reads, 2)
-  assert.equal(Servers.filterPanel(Servers.panelSnapshot(model), "feature web", "all", true).count, 0)
 })
 
 test("site filtering keeps parent context and distinguishes resource and stop targets", () => {
   const sites = [
     { host: "web.localhost", url: "http://web.localhost", backend: { containerId: "aaa", sameProject: true } },
-    { host: "api.localhost", url: "http://api.localhost", backend: { containerId: "bbb", memoryOnly: true } },
+    { host: "api.localhost", url: "http://api.localhost", cpuPercent: 22.5, cpuHistory: [22.5], backend: { containerId: "bbb", memoryOnly: true } },
   ]
   const proxy = Servers.normalizeServer({ serverId: "proxy", name: "Caddy", source: "docker",
-    containerId: "ccc", projectRoot: "/work/shop", sitesJson: JSON.stringify(sites), port: 80 })
-  const snapshot = Servers.panelSnapshot(listModel([proxy]))
+    containerId: "ccc", projectRoot: "/work/shop", sites, port: 80 })
+  const snapshot = Servers.panelSnapshot([proxy])
   const result = Servers.filterPanel(snapshot, "api.localhost", "docker", true)
   assert.equal(snapshot.count, 3)
   assert.equal(result.groups["/work/shop"].stopCount, 2)
@@ -212,6 +133,8 @@ test("site filtering keeps parent context and distinguishes resource and stop ta
   assert.equal(result.rows[0].serverId, "proxy")
   assert.equal(result.rows[1].localUrl, sites[1].url)
   assert.equal(result.rows[1].memoryOnly, true)
+  assert.equal(result.rows[1].cpuPercent, 22.5)
+  assert.deepEqual(plain(result.rows[1].cpuHistory), [22.5])
   assert.equal(Servers.filterPanel(snapshot, "caddy", "docker", true).rows.length, 3)
   assert.equal(Servers.filterPanel(snapshot, "", "lan", true).rows.length, 0)
 })

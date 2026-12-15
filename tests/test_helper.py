@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 import localhost_helper as helper
+import resource_sampling as sampling
 
 
 class ProcessInspectionTests(unittest.TestCase):
@@ -51,29 +52,51 @@ class ProcessInspectionTests(unittest.TestCase):
                     self.assertEqual(recovered[1:], ["-c", "pass"])
 
     def test_discovery_never_samples_resources(self):
-        with mock.patch.object(helper, "read_process_memory") as memory, \
-                mock.patch.object(helper, "read_system_memory") as system, \
-                mock.patch.object(helper, "inspect_container_memory") as containers, redirect_stdout(io.StringIO()) as output:
+        with mock.patch.object(sampling, "read_process_memory") as memory, \
+                mock.patch.object(sampling, "read_system_memory") as system, \
+                mock.patch.object(sampling, "inspect_container_resources") as containers, redirect_stdout(io.StringIO()) as output:
             self.assertEqual(helper.main(["inspect", "--pids", str(os.getpid()), "--uid", str(os.geteuid())]), 0)
         memory.assert_not_called()
         system.assert_not_called()
         containers.assert_not_called()
         payload = json.loads(output.getvalue())
         self.assertNotIn("memoryBytes", payload["processes"][0])
+        self.assertNotIn("cpuSeconds", payload["processes"][0])
         self.assertNotIn("systemMemory", payload)
         self.assertNotIn("containers", payload)
 
     def test_resource_samples_do_not_recover_commands_or_projects(self):
-        with mock.patch.object(helper, "read_restart_context", side_effect=AssertionError("expensive discovery")):
-            samples = helper.sample_process_resources([os.getpid(), os.getpid()], os.geteuid())
+        pid = os.getpid()
+        with mock.patch.object(helper, "inspect_process", side_effect=AssertionError("expensive discovery")), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(helper.main(["resources", "--pids", f"{pid},{pid}", "--uid", str(os.geteuid())]), 0)
+        samples = json.loads(output.getvalue())["processes"]
         self.assertEqual(len(samples), 1)
         self.assertGreater(samples[0]["memoryBytes"], 0)
         self.assertGreater(samples[0]["startTime"], 0)
-        self.assertEqual(helper.sample_process_resources([os.getpid()], os.geteuid() + 1), [])
+        self.assertGreaterEqual(samples[0]["cpuSeconds"], 0)
+        self.assertGreater(samples[0]["sampledAt"], 0)
+        self.assertEqual(sampling.sample_process_resources([os.getpid()], os.geteuid() + 1), [])
+
+    def test_cpu_uses_process_user_and_system_ticks_in_seconds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            # Ignore child CPU fields and parentheses inside the command name.
+            (directory / "stat").write_text("123 (app ) web) S " + "0 " * 10 + "150 100 900 800 0 0 0 0 777")
+            with mock.patch.object(sampling, "proc_directory", return_value=directory), \
+                    mock.patch.object(sampling.os, "sysconf", return_value=250), \
+                    mock.patch.object(sampling.time, "monotonic", return_value=42.5):
+                sample, = sampling.sample_process_resources([123], os.geteuid())
+            self.assertEqual(sample["startTime"], 777)
+            self.assertEqual(sample["cpuSeconds"], 1)
+            self.assertEqual(sample["sampledAt"], 42.5)
+            self.assertEqual(sample["memoryBytes"], -1)
 
     def test_resource_samples_discard_identity_changes_during_read(self):
-        with mock.patch.object(helper, "read_process_stat", side_effect=[("S", 1), ("S", 2)]):
-            self.assertEqual(helper.sample_process_resources([os.getpid()], os.geteuid()), [])
+        with mock.patch.object(sampling, "read_process_stat", side_effect=[
+            sampling.ProcessStat(1, 0), sampling.ProcessStat(2, 1)
+        ]):
+            self.assertEqual(sampling.sample_process_resources([os.getpid()], os.geteuid()), [])
 
     def test_inspects_owned_process_metadata_and_identity(self):
         process = helper.inspect_process(os.getpid(), os.geteuid())
@@ -88,7 +111,7 @@ class ProcessInspectionTests(unittest.TestCase):
     def test_ignores_process_owned_by_another_uid(self):
         self.assertIsNone(helper.inspect_process(os.getpid(), os.geteuid() + 1))
 
-    def test_parses_unique_positive_process_ids(self):
+    def test_inspection_deduplicates_valid_process_ids(self):
         self.assertEqual(helper.comma_separated_pids("12,bad,0,12,34"), [12, 12, 34])
         inspected = helper.inspect_processes([os.getpid(), os.getpid()], os.geteuid())
         self.assertEqual(len(inspected), 1)
@@ -109,42 +132,67 @@ class ProcessInspectionTests(unittest.TestCase):
             self.assertEqual(helper.owned_probe_host(Path("/proc/fixture"), ("https", "2001:db8::123", 3000)), "::1")
 
     def test_parses_docker_memory_units(self):
-        self.assertEqual(helper.parse_docker_memory("1.5GiB / 4GiB"), 1610612736)
-        self.assertEqual(helper.parse_docker_memory("100MiB / 4GiB"), 104857600)
-        self.assertEqual(helper.parse_docker_memory("12.5MB / 1GB"), 12500000)
-        self.assertEqual(helper.parse_docker_memory("unavailable"), -1)
-        self.assertEqual(helper.parse_docker_memory("1..2 MiB"), -1)
-        self.assertEqual(helper.parse_docker_memory("9" * 400 + " GiB"), -1)
+        self.assertEqual(sampling.parse_docker_memory("1.5GiB / 4GiB"), 1610612736)
+        self.assertEqual(sampling.parse_docker_memory("100MiB / 4GiB"), 104857600)
+        self.assertEqual(sampling.parse_docker_memory("12.5MB / 1GB"), 12500000)
+        self.assertEqual(sampling.parse_docker_memory("unavailable"), -1)
+        self.assertEqual(sampling.parse_docker_memory("1..2 MiB"), -1)
+        self.assertEqual(sampling.parse_docker_memory("9" * 400 + " GiB"), -1)
 
     def test_reads_total_and_available_system_ram(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "meminfo"
             path.write_text("MemTotal:       16384 kB\nMemFree: 1024 kB\nMemAvailable: 4096 kB\n")
-            self.assertEqual(helper.read_system_memory(path), {
+            self.assertEqual(sampling.read_system_memory(path), {
                 "totalBytes": 16384 * 1024, "availableBytes": 4096 * 1024
             })
             path.write_text("MemTotal: 10 kB\nMemAvailable: 11 kB\n")
-            self.assertEqual(helper.read_system_memory(path), {
+            self.assertEqual(sampling.read_system_memory(path), {
                 "totalBytes": -1, "availableBytes": -1
             })
 
+    def test_system_cpu_counts_online_cpus_and_excludes_duplicate_guest_ticks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "stat"
+            path.write_text("cpu  10 5 15 50 10 2 3 5 6 3\ncpu0 1 2 3\ncpu7 4 5 6\nintr 7\n")
+            self.assertEqual(sampling.read_system_cpu(path), {"cores": 2, "totalTicks": 100, "idleTicks": 60})
+            for invalid in ("", "cpu  1 2 3\n", "cpu  10 5 15 50 10 2 3 5\n", "cpu  1 2 x 4 5 6 7 8\ncpu0 1\n"):
+                path.write_text(invalid)
+                self.assertEqual(sampling.read_system_cpu(path), {})
+            self.assertEqual(sampling.read_system_cpu(path.parent / "missing"), {})
+
+    def test_docker_only_sampling_skips_system_cpu(self):
+        with mock.patch.object(sampling, "read_system_cpu") as cpu, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(helper.main(["resources", "--no-system", "--pids", "", "--uid", str(os.geteuid())]), 0)
+        cpu.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue())["systemCpu"], {})
+
+    def test_docker_cpu_distinguishes_idle_and_unavailable(self):
+        self.assertEqual(sampling.parse_docker_cpu(" 0.00% "), 0)
+        for value in ("--", "NaN%", "-2%", "123", "1.2.3%", "9" * 400 + "%"):
+            self.assertEqual(sampling.parse_docker_cpu(value), -1)
+
     def test_container_stats_are_batched_and_fail_open(self):
-        result = subprocess.CompletedProcess([], 0, "abc123def456\t24MiB / 1GiB\n", "")
-        with mock.patch.object(helper.subprocess, "run", return_value=result) as run:
-            self.assertEqual(helper.inspect_container_memory(["abc123def456", "abc123def456"]), {"abc123def456": 25165824})
+        result = subprocess.CompletedProcess([], 0, "abc123def456\t24MiB / 1GiB\t157.25%\n", "")
+        with mock.patch.object(sampling.subprocess, "run", return_value=result) as run:
+            self.assertEqual(sampling.inspect_container_resources(["abc123def456", "abc123def456"]), {
+                "abc123def456": {"memoryBytes": 25165824, "cpuPercent": 157.25}
+            })
+            run.assert_called_once()
+            self.assertIn("{{.CPUPerc}}", run.call_args.args[0][4])
             self.assertEqual(run.call_args.args[0][-1], "abc123def456")
-        with mock.patch.object(helper.subprocess, "run", side_effect=subprocess.TimeoutExpired("docker", 3)):
-            self.assertEqual(helper.inspect_container_memory(["abc123def456"]), {})
+        with mock.patch.object(sampling.subprocess, "run", side_effect=subprocess.TimeoutExpired("docker", 3)):
+            self.assertEqual(sampling.inspect_container_resources(["abc123def456"]), {})
 
         ids = [f"{index:012x}" for index in range(150)]
         def stats_for_batch(command, **_kwargs):
             output = "".join(f"{container_id}\t1MiB / 2GiB\n" for container_id in command[5:])
             return subprocess.CompletedProcess(command, 0, output, "")
 
-        with mock.patch.object(helper.subprocess, "run", side_effect=stats_for_batch) as run:
-            memory = helper.inspect_container_memory(ids)
-            self.assertEqual(len(memory), 150)
-            self.assertEqual(memory[ids[-1]], 1048576)
+        with mock.patch.object(sampling.subprocess, "run", side_effect=stats_for_batch) as run:
+            resources = sampling.inspect_container_resources(ids)
+            self.assertEqual(len(resources), 150)
+            self.assertEqual(resources[ids[-1]], {"memoryBytes": 1048576, "cpuPercent": -1})
             self.assertEqual([len(call.args[0]) - 5 for call in run.call_args_list], [128, 22])
 
 
@@ -161,7 +209,7 @@ class ProcessActionTests(unittest.TestCase):
             if time.monotonic() > deadline:
                 self.fail("test child did not start")
             time.sleep(0.01)
-        self.start_time = helper.read_process_stat(self.child.pid)[1]
+        self.start_time = sampling.read_process_stat(self.child.pid).start_time
         self.restarted = None
         self.collector = None
         self.state_directory = tempfile.TemporaryDirectory()
@@ -188,7 +236,7 @@ class ProcessActionTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(self.child.stdout.readline().strip(), "ready")
-        self.start_time = helper.read_process_stat(self.child.pid)[1]
+        self.start_time = sampling.read_process_stat(self.child.pid).start_time
         self.url = f"http://127.0.0.1:{self.port}"
 
     def tearDown(self):
@@ -302,7 +350,7 @@ class ProcessActionTests(unittest.TestCase):
         payload = json.loads(result.stdout)
         self.assertTrue(payload["ok"])
         replacement_pid = payload["pid"]
-        identity = helper.read_process_stat(replacement_pid)[1]
+        identity = sampling.read_process_stat(replacement_pid).start_time
         try:
             log_path = Path(payload["log"])
             initial = log_path.stat().st_mtime_ns
@@ -396,7 +444,7 @@ class ProcessActionTests(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
         )
         self.assertEqual(self.child.stdout.readline().strip(), "ready")
-        self.start_time = helper.read_process_stat(self.child.pid)[1]
+        self.start_time = sampling.read_process_stat(self.child.pid).start_time
         process = helper.inspect_process(self.child.pid, os.geteuid())
         self.assertIn("next-server", process["command"])
         self.assertFalse(process["restartAvailable"])
@@ -511,7 +559,7 @@ class ProcessActionTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(self.child.stdout.readline().strip(), "ready")
-        self.start_time = helper.read_process_stat(self.child.pid)[1]
+        self.start_time = sampling.read_process_stat(self.child.pid).start_time
 
         with redirect_stdout(io.StringIO()) as output:
             status = helper.main(["process-action", "--action", "stop", "--pid", str(self.child.pid),

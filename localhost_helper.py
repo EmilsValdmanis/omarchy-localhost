@@ -10,25 +10,25 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-from dataclasses import dataclass
 import json
 import os
 import re
 import select
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Sequence
+from typing import TYPE_CHECKING, Any, NamedTuple, Sequence
+
+import resource_sampling as sampling
+from resource_sampling import CONTAINER_ID_RE, container_index, proc_directory, read_process_stat
 
 if TYPE_CHECKING:
     from project_metadata import ProjectInspector
 
 
-CONTAINER_ID_RE = re.compile(r"^[0-9a-f]{12,64}$")
 MAX_DOCKER_INVENTORY_BYTES = 256 * 1024
 DOCKER_INVENTORY_FORMAT = (
     '[{{json .ID}},{{json .Names}},{{json .Image}},{{json .Ports}},'
@@ -52,8 +52,7 @@ class LocalhostError(RuntimeError):
         self.log_path = log_path
 
 
-@dataclass(frozen=True)
-class RestartedServer:
+class RestartedServer(NamedTuple):
     process: subprocess.Popen[bytes]
     log_path: Path
     collector: subprocess.Popen[bytes] | None
@@ -61,30 +60,6 @@ class RestartedServer:
 
 def json_print(payload: dict[str, Any]) -> None:
     print(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
-
-
-def proc_directory(pid: int) -> Path:
-    return Path("/proc") / str(pid)
-
-
-def read_process_stat(pid: int) -> tuple[str, int]:
-    """Return Linux process state and start time from proc(5) stat fields."""
-
-    try:
-        raw = (proc_directory(pid) / "stat").read_text(errors="replace")
-    except OSError as error:
-        raise LocalhostError(f"PID {pid} is no longer running") from error
-
-    closing = raw.rfind(")")
-    fields = raw[closing + 2 :].split() if closing >= 0 else []
-    # After removing PID and the parenthesized comm, state is field 3 and
-    # starttime is field 22 (indices 0 and 19 in the remaining fields).
-    if len(fields) <= 19:
-        raise LocalhostError(f"Could not verify PID {pid}")
-    try:
-        return fields[0], int(fields[19])
-    except ValueError as error:
-        raise LocalhostError(f"Could not verify PID {pid}") from error
 
 
 def read_null_separated(path: Path, *, errors: str = "replace") -> list[str]:
@@ -119,11 +94,11 @@ def inspect_process(
         return None
 
     try:
-        _state, start_time = read_process_stat(pid)
-    except LocalhostError:
+        start_time = read_process_stat(pid).start_time
+    except ProcessLookupError:
         return None
 
-    argv = read_null_separated(directory / "cmdline")
+    argv = read_null_separated(directory / "cmdline", errors="surrogateescape")
     try:
         cwd, cwd_deleted = read_process_cwd(directory)
     except OSError:
@@ -135,10 +110,14 @@ def inspect_process(
 
     restart_reason = ""
     try:
-        read_restart_context(directory)
+        if not cwd or cwd_deleted or not executable:
+            raise LocalhostError("The server's working directory was deleted" if cwd_deleted else
+                                 "Could not recover the server directory or executable")
+        validate_restart_command(argv, read_environment(directory), cwd, executable)
     except LocalhostError as error:
         restart_reason = str(error)
 
+    argv = [os.fsencode(arg).decode(errors="replace") for arg in argv]
     return {
         "pid": pid,
         "uid": uid,
@@ -151,92 +130,6 @@ def inspect_process(
         "restartAvailable": not restart_reason,
         "restartReason": restart_reason,
     }
-
-
-def read_process_memory(directory: Path) -> int:
-    try:
-        for line in (directory / "status").read_text(errors="replace").splitlines():
-            if line.startswith("VmRSS:"):
-                return int(line.split()[1]) * 1024
-    except (OSError, ValueError, IndexError):
-        pass
-
-    return -1
-
-
-def sample_process_resources(pids: Sequence[int], expected_uid: int) -> list[dict[str, int]]:
-    samples = []
-    for pid in dict.fromkeys(pids):
-        directory = proc_directory(pid)
-        try:
-            if directory.stat().st_uid != expected_uid:
-                continue
-            _state, start_time = read_process_stat(pid)
-            memory = read_process_memory(directory)
-            if directory.stat().st_uid != expected_uid or read_process_stat(pid)[1] != start_time:
-                continue
-        except (OSError, LocalhostError):
-            continue
-        samples.append({"pid": pid, "uid": expected_uid, "startTime": start_time, "memoryBytes": memory})
-    return samples
-
-
-def parse_docker_memory(value: str) -> int:
-    """Convert the used half of Docker's human-readable MemUsage to bytes."""
-    match = re.match(r"^\s*([\d.]+)\s*([KMGTPE]?i?B|B)\b", value, re.IGNORECASE)
-    if not match:
-        return -1
-    unit = match.group(2).upper()
-    power = "KMGTPE".find(unit[0]) + 1 if unit != "B" else 0
-    base = 1024 if "I" in unit else 1000
-    try:
-        return round(float(match.group(1)) * base ** power)
-    except (ValueError, OverflowError):
-        return -1
-
-
-def read_system_memory(meminfo_path: Path = Path("/proc/meminfo")) -> dict[str, int]:
-    """Read physical RAM and the kernel's estimate of immediately available RAM."""
-    values: dict[str, int] = {}
-    try:
-        for line in meminfo_path.read_text().splitlines():
-            fields = line.split()
-            if len(fields) == 3 and fields[0] in {"MemTotal:", "MemAvailable:"} and fields[2] == "kB":
-                values[fields[0]] = int(fields[1]) * 1024
-    except (OSError, ValueError):
-        return {"totalBytes": -1, "availableBytes": -1}
-    total = values.get("MemTotal:", -1)
-    available = values.get("MemAvailable:", -1)
-    if total <= 0 or available < 0 or available > total:
-        return {"totalBytes": -1, "availableBytes": -1}
-    return {"totalBytes": total, "availableBytes": available}
-
-
-def inspect_container_memory(container_ids: Sequence[str]) -> dict[str, int]:
-    ids = list(dict.fromkeys(value for value in container_ids if CONTAINER_ID_RE.fullmatch(value)))
-    if not ids:
-        return {}
-    memory = {}
-    for offset in range(0, len(ids), 128):
-        batch = ids[offset : offset + 128]
-        try:
-            result = subprocess.run(
-                ["docker", "stats", "--no-stream", "--format", "{{.ID}}\t{{.MemUsage}}", *batch],
-                check=False, capture_output=True, text=True, timeout=3,
-            )
-        except (subprocess.TimeoutExpired, OSError):
-            continue
-        if result.returncode != 0:
-            continue
-        for line in result.stdout.splitlines():
-            fields = line.split("\t", 1)
-            if len(fields) != 2:
-                continue
-            for container_id in batch:
-                if container_id.startswith(fields[0]) or fields[0].startswith(container_id):
-                    memory[container_id] = parse_docker_memory(fields[1])
-                    break
-    return memory
 
 
 def inspect_processes(
@@ -254,6 +147,7 @@ def inspect_processes(
         if process and process["cwd"] and process["command"]:
             process["project"] = {} if process["cwdDeleted"] else inspector.inspect(process["cwd"])
             process["serviceKey"], process["serviceEntry"] = native_service(process)
+            del process["executable"]
             processes.append(process)
     return processes
 
@@ -319,8 +213,11 @@ def verified_process_directory(
     if owner_uid != os.geteuid():
         raise LocalhostError("Localhost only controls processes owned by your user")
 
-    _state, current_start_time = read_process_stat(pid)
-    if current_start_time != expected_start_time:
+    try:
+        start_time = read_process_stat(pid).start_time
+    except ProcessLookupError as error:
+        raise LocalhostError(str(error)) from error
+    if start_time != expected_start_time:
         raise LocalhostError("The process changed since it was discovered; refresh and try again")
     return directory
 
@@ -369,11 +266,7 @@ def signal_process(pid: int, expected_start_time: int, force: bool = False) -> N
         stop_process_handle(handle, pid, force)
 
 
-def read_restart_context(directory: Path) -> tuple[list[str], dict[str, str], str, str]:
-    argv = read_null_separated(directory / "cmdline", errors="surrogateescape")
-    if not argv:
-        raise LocalhostError("Could not recover the server command")
-
+def read_environment(directory: Path) -> dict[str, str]:
     environment: dict[str, str] = {}
     for value in read_null_separated(directory / "environ", errors="surrogateescape"):
         if "=" in value:
@@ -382,7 +275,15 @@ def read_restart_context(directory: Path) -> tuple[list[str], dict[str, str], st
                 environment[key] = content
     if not environment:
         raise LocalhostError("Could not recover the server environment")
+    return environment
 
+
+def read_restart_context(directory: Path) -> tuple[list[str], dict[str, str], str, str]:
+    argv = read_null_separated(directory / "cmdline", errors="surrogateescape")
+    if not argv:
+        raise LocalhostError("Could not recover the server command")
+
+    environment = read_environment(directory)
     try:
         cwd, deleted = read_process_cwd(directory)
     except OSError as error:
@@ -409,6 +310,8 @@ def validate_restart_command(
     if "/" in command:
         resolved = command if os.path.isabs(command) else os.path.join(cwd, command)
     else:
+        import shutil
+
         search_path = os.pathsep.join(
             entry if os.path.isabs(entry) else os.path.join(cwd, entry)
             for entry in environment.get("PATH", os.defpath).split(os.pathsep)
@@ -732,10 +635,6 @@ def run_command(
         raise LocalhostError(str(error)) from error
 
 
-def bounded_docker_output(command: Sequence[str], timeout: float) -> tuple[int, bytes, bytes, bool]:
-    return bounded_output(["docker", *command], timeout)
-
-
 def bounded_output(command: Sequence[str], timeout: float) -> tuple[int, bytes, bytes, bool]:
     process = subprocess.Popen(
         command,
@@ -773,8 +672,8 @@ def bounded_output(command: Sequence[str], timeout: float) -> tuple[int, bytes, 
 def discover_docker() -> int:
     """Forward complete inventory rows and keep both Docker streams bounded."""
     try:
-        status, inventory, diagnostic, truncated = bounded_docker_output(
-            ["ps", "--all", "--format", DOCKER_INVENTORY_FORMAT], 3,
+        status, inventory, diagnostic, truncated = bounded_output(
+            ["docker", "ps", "--all", "--format", DOCKER_INVENTORY_FORMAT], 3,
         )
     except FileNotFoundError:
         return 127  # Docker is optional.
@@ -824,9 +723,10 @@ def discover_sites(container_ids: Sequence[str]) -> dict[str, dict[int, list[str
         return output
 
     results = {}
+    index = container_index(ids)
     try:
-        status, output, _, truncated = bounded_docker_output([
-            "inspect", "--type", "container", "--format", "[{{json .Id}},{{json .Path}},{{json .Args}},{{json .Name}},{{json .NetworkSettings.Ports}}]", *ids,
+        status, output, _, truncated = bounded_output([
+            "docker", "inspect", "--type", "container", "--format", "[{{json .Id}},{{json .Path}},{{json .Args}},{{json .Name}},{{json .NetworkSettings.Ports}}]", *ids,
         ], 1)
         if (status and not output) or truncated:
             return {}
@@ -838,8 +738,8 @@ def discover_sites(container_ids: Sequence[str]) -> dict[str, dict[int, list[str
                 full_id, entrypoint, args, name, ports = json.loads(line)
                 if not CONTAINER_ID_RE.fullmatch(full_id):
                     continue
-                container_id = next((value for value in ids if full_id.startswith(value)), None)
-                if not container_id:
+                container_id = index.get(full_id[:12])
+                if not container_id or not full_id.startswith(container_id):
                     continue
                 command = [entrypoint, *(args or [])]
                 results[container_id] = proxy_sites.extract(full_id, command, name, ports or {}, run)
@@ -892,7 +792,7 @@ def build_parser() -> argparse.ArgumentParser:
     inspect_parser.add_argument("--uid", required=True, type=int)
     inspect_parser.add_argument("--paths", default="[]", help="JSON array of Compose working directories")
 
-    resource_parser = subparsers.add_parser("resources", help="Sample RAM independently of discovery")
+    resource_parser = subparsers.add_parser("resources", help="Sample CPU and RAM independently of discovery")
     resource_parser.add_argument("--pids", required=True)
     resource_parser.add_argument("--uid", required=True, type=int)
     resource_parser.add_argument("--containers", default="")
@@ -940,9 +840,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "projects": {path: inspector.inspect(path) for path in dict.fromkeys(paths)}})
         elif arguments.command == "resources":
             json_print({"ok": True,
-                        "processes": sample_process_resources(comma_separated_pids(arguments.pids), arguments.uid),
-                        "containers": inspect_container_memory(arguments.containers.split(",")),
-                        "systemMemory": {} if arguments.no_system else read_system_memory()})
+                        "processes": sampling.sample_process_resources(comma_separated_pids(arguments.pids), arguments.uid),
+                        "containers": sampling.inspect_container_resources(arguments.containers.split(",")),
+                        "systemCpu": {} if arguments.no_system else sampling.read_system_cpu(),
+                        "systemMemory": {} if arguments.no_system else sampling.read_system_memory()})
         elif arguments.command == "process-action":
             if arguments.action == "restart":
                 server = restart_process(arguments.pid, arguments.start_time, arguments.url, arguments.probe_target)

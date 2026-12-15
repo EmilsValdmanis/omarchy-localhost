@@ -3,7 +3,7 @@ import unittest
 from unittest import mock
 
 import proxy_sites
-from proxy_sites import backend_for, apache_pairs, endpoint_aliases, extract, nginx_pairs, routes, traefik_options, traefik_pairs
+from proxy_sites import backend_for, apache_pairs, endpoint_aliases, extract, nginx_pairs, routes, traefik_options, traefik_sites
 
 
 class ProxySitesTests(unittest.TestCase):
@@ -16,10 +16,10 @@ class ProxySitesTests(unittest.TestCase):
         }}}})
         # Two distinct ports each get two host entries and one route.
         # The second server contributes one more route on port 80.
-        with mock.patch.object(proxy_sites, "MAX_CADDY_ROUTE_ENTRIES", 7):
+        with mock.patch.object(proxy_sites, "MAX_ROUTE_ENTRIES", 7):
             self.assertEqual(proxy_sites.caddy_sites(config, "proxy", self.fail),
                              {80: ["app.localhost"], 443: ["app.localhost"]})
-        with mock.patch.object(proxy_sites, "MAX_CADDY_ROUTE_ENTRIES", 6), \
+        with mock.patch.object(proxy_sites, "MAX_ROUTE_ENTRIES", 6), \
                 mock.patch.object(proxy_sites, "routes") as build_sites:
             self.assertEqual(proxy_sites.caddy_sites(config, "proxy", self.fail), {})
             build_sites.assert_not_called()
@@ -84,7 +84,9 @@ server { server_name b.localhost; }
         options = traefik_options(["--entrypoints.http.address=:8081", "--entryPoints.secure.address=:444"])
         labels = {"traefik.http.routers.app.rule": "Host(`app.localhost`) || HostRegexp(`.*`)",
                   "traefik.http.routers.app.entrypoints": "secure"}
-        self.assertEqual(routes(traefik_pairs(options, [labels])), {444: ["app.localhost"]})
+        self.assertEqual(traefik_sites(options, ["app"], [labels], "proxy", self.fail), {444: ["app.localhost"]})
+        labels["traefik.http.routers.app.rule"] = 'Host("app.localhost..")'
+        self.assertEqual(traefik_sites(options, ["app"], [labels], "proxy", self.fail), {})
 
     def test_traefik_uses_default_tcp_entrypoint_for_unassigned_routers(self):
         options = traefik_options([
@@ -99,7 +101,29 @@ server { server_name b.localhost; }
             {"traefik.enable": "true", "traefik.http.routers.api.rule": "Host(`api.localhost`) && PathPrefix(`/api`)"},
             {"traefik.http.routers.disabled.rule": "Host(`disabled.localhost`)"},
         ]
-        self.assertEqual(routes(traefik_pairs(options, labels)), {443: ["app.localhost"]})
+        self.assertEqual(traefik_sites(options, ["app", "api", "disabled"], labels, "proxy", self.fail), {443: ["app.localhost"]})
+
+    def test_traefik_backend_requires_unambiguous_router_and_service(self):
+        proxy, app = "a" * 64, "b" * 64
+        options = traefik_options(["--entrypoints.http.address=:80"])
+        labels = {"traefik.http.routers.web.rule": "Host(`app.localhost`)",
+                  "traefik.http.services.web.loadbalancer.server.port": "3000"}
+
+        def run(command):
+            if "ps" in command:
+                return f"{proxy} {app}"
+            return "\n".join(json.dumps([i, i[:12], True, {"net": {}}, "", ""]) for i in [proxy, app])
+
+        def site(other):
+            return traefik_sites(options, [proxy[:12], app[:12]], [other, labels], proxy, run)[80][0]
+
+        self.assertEqual(site({})["backend"]["containerId"], app[:12])
+        labels["traefik.http.routers.web.rule"] = 'Host("APP.localhost.")'
+        self.assertEqual(site({})["backend"]["containerId"], app[:12])
+        self.assertEqual(site(labels), "app.localhost")
+        self.assertEqual(site({"traefik.http.services.web.loadbalancer.server.port": "5000"}), "app.localhost")
+        labels["traefik.http.routers.web.middlewares"] = "rewrite"
+        self.assertEqual(site({}), "app.localhost")
 
     def test_traefik_does_not_read_labels_for_a_different_docker_provider(self):
         for flag in ("--providers.docker=false", "--providers.docker.endpoint=tcp://docker:2375",

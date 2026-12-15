@@ -6,8 +6,8 @@ import qs.Commons as Theme
 import "Plugin/qml" as PluginUi
 import "Plugin/qml/Actions.js" as Actions
 import "Plugin/qml/Discovery.js" as Discovery
-import "Plugin/qml/Memory.js" as Memory
 import "Plugin/qml/Motion.js" as Motion
+import "Plugin/qml/Resources.js" as Resources
 import "Plugin/qml/Servers.js" as Servers
 import "Plugin/qml/Sources.js" as Sources
 
@@ -33,9 +33,9 @@ ShellRoot {
       property int executed: 0
       property int originalFontSize: 12
 
-      Component { id: modelComponent; ListModel {} }
       Component { id: panelComponent; PluginUi.ServerPanel {
         width: 500; height: 560
+        systemCpu: ({ cores: 8, percent: 32 })
         systemMemory: ({ totalBytes: 16 * 1073741824, availableBytes: 4 * 1073741824 })
       } }
       Component { id: qrComponent; PluginUi.QrCode {} }
@@ -74,6 +74,7 @@ ShellRoot {
           framework: "Vite", frameworkId: "vite", port: 3000 + i,
           pid: 1000 + i, startTime: 100, cwd: "/tmp/project-" + i,
           projectRoot: "/tmp/fixtures",
+          cpuPercent: 12.5, cpuHistory: [0, 100, 25, 12.5],
           memoryBytes: (i + 1) * 10485760,
           memoryHistory: trends[i % trends.length].map(function(sample) {
             return sample * (i + 1) * 1048576
@@ -87,9 +88,8 @@ ShellRoot {
       function init() {
         originalFontSize = Style.fontBaseSize
         failuresBefore = qtest_results.failCount
-        servers = createTemporaryObject(modelComponent, tests)
-        Servers.syncServerModel(servers, fixtures(50))
-        panel = createTemporaryObject(panelComponent, tests, { servers: servers, groupByProject: false })
+        servers = fixtures(50)
+        panel = createTemporaryObject(panelComponent, tests, { servers: servers.slice(), groupByProject: false })
         check(panel !== null)
         list = findChild(panel, "serverList")
         check(list !== null)
@@ -171,8 +171,8 @@ ShellRoot {
         settled()
         check(list.atYBeginning, "dragging back up reaches the first row")
         verifyViewport()
-        Servers.syncServerModel(servers, fixtures(1))
-        panel.revision++
+        servers = fixtures(1)
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 1)
         tryCompare(scrollbar, "visible", false, 2000, "no scrollbar is shown when the rows fit")
         fuzzyCompare(list.width, panel.width - scrollbar.width - panel.scrollBarGap, 0.5)
@@ -202,8 +202,8 @@ ShellRoot {
         check(list.contentY > before, "native wheel input scrolls")
         list.positionViewAtIndex(35, ListView.Beginning)
         settled()
-        servers.remove(0, 30)
-        panel.revision++
+        servers.splice(0, 30)
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 20)
         settled()
         check(Math.abs(list.originY) > 1, "exercise the nonzero origin regression")
@@ -224,8 +224,8 @@ ShellRoot {
         list.positionViewAtIndex(35, ListView.Beginning)
         settled()
         var before = list.contentY
-        servers.setProperty(40, "name", "Renamed project")
-        panel.revision++
+        servers[40].name = "Renamed project"
+        panel.servers = servers.map(Servers.normalizeServer)
         settled()
         equal(panel.selectedServer().serverId, "server-1")
         fuzzyCompare(list.contentY, before, 1)
@@ -246,8 +246,8 @@ ShellRoot {
         tryCompare(list, "count", 50)
         settled()
         verifyViewport()
-        Servers.syncServerModel(servers, fixtures(2))
-        panel.revision++
+        servers = fixtures(2)
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 2)
         settled()
         verifyViewport()
@@ -259,6 +259,8 @@ ShellRoot {
         list.positionViewAtEnd()
         settled()
         verifyViewport()
+        check(list.height >= list.itemAtIndex(list.count - 1).height, "a short popup still fits a complete row")
+        check(findChild(panel, "cpuBar").visible && findChild(panel, "memoryBar").visible)
         var capturePath = Quickshell.env("LOCALHOST_TEST_ARTIFACTS")
         if (capturePath) grabImage(panel).save(capturePath + "/compact-panel.png")
         var rules = []
@@ -389,8 +391,8 @@ ShellRoot {
       }
 
       function test_mouse_selection_stays_on_target_when_moving_to_toolbar() {
-        Servers.syncServerModel(servers, fixtures(5))
-        panel.revision++
+        servers = fixtures(5)
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 5)
         settled()
 
@@ -522,8 +524,8 @@ ShellRoot {
       }
 
       function test_deleted_directory_server_uses_footer_and_keyboard_stop() {
-        servers.setProperty(1, "cwdDeleted", true)
-        panel.revision++
+        servers[1].cwdDeleted = true
+        panel.servers = servers.map(Servers.normalizeServer)
         settled()
         var row = list.itemAtIndex(1)
         equal(findChild(row, "serverPath").text, "Working directory deleted")
@@ -558,10 +560,10 @@ ShellRoot {
         discovery.pendingSchemes = ({})
         discovery.applyCandidates()
         equal(service.serverCount, 1)
-        equal(service.servers.get(0).localUrl, "")
-        equal(service.servers.get(0).cwdDeleted, true)
-        check(!Actions.actionEnabled(Actions.ACTIONS.open, service.servers.get(0)))
-        check(Actions.actionEnabled(Actions.ACTIONS.stop, service.servers.get(0)))
+        equal(service.servers[0].localUrl, "")
+        equal(service.servers[0].cwdDeleted, true)
+        check(!Actions.actionEnabled(Actions.ACTIONS.open, service.servers[0]))
+        check(Actions.actionEnabled(Actions.ACTIONS.stop, service.servers[0]))
         discovery.pendingContexts = [Object.assign({}, deleted, { process: Object.assign({}, deleted.process, { startTime: 100 }) })]
         discovery.applyCandidates()
         equal(service.serverCount, 0, "a reused PID and port need a fresh successful probe")
@@ -633,9 +635,9 @@ ShellRoot {
         var serviceSkips = [], restored = []
         panel.skipServiceRequested.connect(function(server) { serviceSkips.push(server.serviceKey) })
         panel.restoreServiceRequested.connect(function(key, name) { restored.push(key) })
-        servers.setProperty(1, "serviceKey", "native:fixture")
-        servers.setProperty(1, "serviceName", "atlas / storybook")
-        panel.revision++
+        servers[1].serviceKey = "native:fixture"
+        servers[1].serviceName = "atlas / storybook"
+        panel.servers = servers.map(Servers.normalizeServer)
         settled()
         mouseClick(skip, skip.width / 2, skip.height / 2)
         equal(serviceSkips[0], "native:fixture")
@@ -795,10 +797,10 @@ ShellRoot {
         panel.terminalRequested.connect(function() { terminals++ })
         panel.projectRequested.connect(function() { editors++ })
         panel.restartRequested.connect(function() { restarts++ })
-        servers.setProperty(1, "cwd", "")
-        servers.setProperty(1, "hint", "Server listens on localhost only.")
-        servers.setProperty(1, "restartReason", "No restart command is configured.")
-        panel.revision++
+        servers[1].cwd = ""
+        servers[1].hint = "Server listens on localhost only."
+        servers[1].restartReason = "No restart command is configured."
+        panel.servers = servers.map(Servers.normalizeServer)
         panel.selectedIndex = 1
         panel.selectedActionIndex = Actions.ACTIONS.open
         panel.focusNavigation()
@@ -904,8 +906,8 @@ ShellRoot {
       function test_disabled_qr_explains_why_and_never_shares() {
         var requests = []
         panel.qrRequested.connect(function(server) { requests.push(server.serverId) })
-        servers.setProperty(1, "hint", "Server listens on localhost only. Bind it to 0.0.0.0 or a LAN address to share.")
-        panel.revision++
+        servers[1].hint = "Server listens on localhost only. Bind it to 0.0.0.0 or a LAN address to share."
+        panel.servers = servers.map(Servers.normalizeServer)
         panel.selectedIndex = 1
         var qr = findChild(panel, "serverAction3")
         var tip = findChild(qr.parent, "disabledActionTip3")
@@ -1012,8 +1014,8 @@ ShellRoot {
         keyClick(Qt.Key_Home)
         keyClick(Qt.Key_Tab)
         equal(panel.selectedProjectRoot, "/work/console", "Tab still navigates projects with a failure notice")
-        servers.clear()
-        panel.revision++
+        servers = []
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(panel, "resultCount", 0)
         var banner = findChild(panel, "restartFailureNotice")
         check(banner.visible)
@@ -1200,16 +1202,16 @@ ShellRoot {
         check(memoryBar.visible)
         check(findChild(panel, "trackedMemory").visible)
         check(findChild(panel, "totalMemory").visible)
-        var color = String(panel.colorForServer(servers.get(0)))
+        var color = String(panel.colorForServer(servers[0]))
         mouseClick(overview, overview.width / 2, overview.height / 2)
         check(memoryBar.visible, "clicking RAM does not hide the breakdown")
         var row = fixtures(1)[0]
         row.serverId = "inserted"
         row.pid = 9999
-        servers.insert(0, row)
-        panel.revision++
-        equal(String(panel.colorForServer(servers.get(1))), color)
-        equal(String(panel.colorForSource(Sources.key(servers.get(1)))), color)
+        servers.unshift(row)
+        panel.servers = servers.map(Servers.normalizeServer)
+        equal(String(panel.colorForServer(servers[1])), color)
+        equal(String(Sources.colorFor(Sources.key(servers[1]), Theme.Color.accent.hslHue)), color)
         panel.focusNavigation()
         keyClick(Qt.Key_M, Qt.ControlModifier)
         wait(100)
@@ -1218,12 +1220,51 @@ ShellRoot {
         verifyViewport()
       }
 
+      function test_cpu_overview_tracks_all_projects_and_system_load() {
+        var rows = fixtures(2)
+        rows[0].cpuPercent = 100
+        rows[1].cpuPercent = 50
+        rows[1].projectRoot = "/tmp/second"
+        servers = rows
+        panel.systemCpu = { cores: 4, percent: 60 }
+        panel.servers = servers.map(Servers.normalizeServer)
+        settled()
+        var bar = findChild(panel, "cpuBar")
+        var ram = findChild(panel, "memoryBar")
+        check(bar.visible && bar.width > 0)
+        fuzzyCompare(bar.width, ram.width, 0.5)
+        equal(findChild(panel, "trackedCpu").text, "37.5%")
+        equal(findChild(panel, "systemCpu").text, "60.0%")
+        var tooltip = findChild(bar, "resourceTooltip")
+        equal(String(bar.segments[0].color), String(ram.segments[0].color))
+        fuzzyCompare(bar.segments[0].fraction, 0.25, 0.001)
+        var selected = panel.selectedServer().serverId
+        mouseMove(bar, bar.width * 0.1, bar.height / 2)
+        tryCompare(bar, "hoveredSegment", 0)
+        tryCompare(tooltip, "text", "fixtures · 25.0% of system CPU")
+        mouseMove(bar, bar.width * 0.5, bar.height / 2)
+        tryCompare(bar, "hoveredSegment", 2)
+        mouseMove(bar, bar.width * 0.9, bar.height / 2)
+        tryCompare(bar, "hoveredSegment", 3)
+        equal(panel.selectedServer().serverId, selected)
+        panel.query = "3001"
+        equal(panel.resultCount, 1)
+        equal(panel.cpuStats.serverPercent, 37.5, "search keeps global totals")
+        panel.systemCpu = { cores: 4, percent: 50 }
+        tryCompare(tooltip, "text", "Idle · 50.0%")
+        equal(findChild(panel, "systemCpu").text, "50.0%")
+        panel.systemCpu = {}
+        tryCompare(findChild(panel, "systemCpu"), "text", "—")
+        equal(bar.segments.length, 0)
+        check(ram.segments.length > 0)
+      }
+
       function test_memory_hover_highlights_segment_without_changing_selection() {
         var rows = fixtures(2)
         rows[1].projectRoot = "/tmp/second"
-        Servers.syncServerModel(servers, rows)
+        servers = rows
         panel.systemMemory = { totalBytes: 100 * 1048576, availableBytes: 40 * 1048576 }
-        panel.revision++
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 2)
         var bar = findChild(panel, "memoryBar")
         var selected = panel.selectedServer().serverId
@@ -1270,15 +1311,20 @@ ShellRoot {
 
       function test_closed_panel_defers_updates() {
         panel.panelActive = false
+        var previousCpu = panel.cpuStats
         var previousStats = panel.memoryStats
-        Servers.syncServerModel(servers, fixtures(3))
+        servers = fixtures(3)
+        panel.systemCpu = { cores: 4, percent: 25 }
         panel.systemMemory = { totalBytes: 1024 * 1048576, availableBytes: 512 * 1048576 }
-        panel.revision++
+        panel.servers = servers.map(Servers.normalizeServer)
         wait(100)
         equal(list.count, 50)
+        check(panel.cpuStats === previousCpu, "closed panels skip CPU layout")
         check(panel.memoryStats === previousStats, "closed panels skip RAM layout")
         panel.panelActive = true
         tryCompare(list, "count", 3)
+        equal(panel.cpuStats.systemPercent, 25)
+        equal(panel.cpuStats.serverPercent, 9.375)
         equal(panel.memoryStats.serverBytes, 60 * 1048576)
         equal(panel.memoryStats.totalBytes, 1024 * 1048576)
       }
@@ -1287,8 +1333,8 @@ ShellRoot {
         Style.fontBaseSize = 18
         panel.width = panel.implicitWidth
         panel.height = 650
-        servers.setProperty(0, "name", "<b>A very long project name that is plain text</b>")
-        panel.revision++
+        servers[0].name = "<b>A very long project name that is plain text</b>"
+        panel.servers = servers.map(Servers.normalizeServer)
         settled()
         list.positionViewAtEnd()
         settled()
@@ -1298,8 +1344,9 @@ ShellRoot {
         var row = list.itemAtIndex(0)
         check(row !== null)
         var before = row.height
-        servers.setProperty(0, "name", "Short")
-        panel.revision++
+        check(!findChild(row, "serverCpu").truncated, "CPU value fits at larger font sizes")
+        servers[0].name = "Short"
+        panel.servers = servers.map(Servers.normalizeServer)
         settled()
         equal(list.itemAtIndex(0).height, before, "long names do not change row geometry")
         var path = Quickshell.env("LOCALHOST_TEST_ARTIFACTS")
@@ -1322,9 +1369,9 @@ ShellRoot {
 
       function test_icons_and_project_counts_align_at_multiple_font_sizes() {
         groupedFixtures(6)
-        servers.setProperty(0, "name", "transactional")
-        servers.setProperty(0, "frameworkId", "react")
-        panel.revision++
+        servers[0].name = "transactional"
+        servers[0].frameworkId = "react"
+        panel.servers = servers.map(Servers.normalizeServer)
         var qr = createTemporaryObject(qrContentComponent, tests, { qrState: {
           projectName: "transactional", url: "http://192.168.1.2:3000", error: "",
           qrSize: 0, qrRows: [], loading: false, showingQr: false
@@ -1365,8 +1412,8 @@ ShellRoot {
           var context = Discovery.classifyDockerPorts([web, redis].map(function(row) { return JSON.stringify(row) }).join("\n")).contexts[0]
           var native = fixtures(1)[0]
           native.projectRoot = "/work/atlas"
-          Servers.syncServerModel(servers, [native, Discovery.serverFromContext(context, "http", {})])
-          panel.revision++
+          servers = [native, Discovery.serverFromContext(context, "http", {})]
+          panel.servers = servers.map(Servers.normalizeServer)
           settled()
         }
         scan()
@@ -1437,8 +1484,8 @@ ShellRoot {
           rows[i].projectRoot = i % 2 ? "/work/console" : "/work/atlas"
           rows[i].projectPath = "apps/" + rows[i].name
         }
-        Servers.syncServerModel(servers, rows)
-        panel.revision++
+        servers = rows
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 8)
         settled()
         equal(panel.projectCount, 2)
@@ -1471,8 +1518,8 @@ ShellRoot {
           rows[i].projectPath = "apps/" + rows[i].name
         }
         panel.groupByProject = true
-        Servers.syncServerModel(servers, rows)
-        panel.revision++
+        servers = rows
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", count + 3)
         settled()
       }
@@ -1517,7 +1564,8 @@ ShellRoot {
         keyClick(Qt.Key_Escape)
         equal(panel.pendingProject, null)
         panel.stopProject("/work/atlas")
-        servers.setProperty(3, "startTime", 200)
+        servers[3].startTime = 200
+        panel.servers = servers.map(Servers.normalizeServer)
         panel.confirmPendingAction()
         equal(projectStopSpy.count, 0, "a different process cannot inherit the confirmation")
         check(canceled.includes("changed"))
@@ -1606,7 +1654,7 @@ ShellRoot {
         equal(projectStopSpy.signalArguments[0][0], "/work/atlas")
         equal(panel.pendingAction, "")
         equal(panel.isProjectCollapsed("/work/atlas"), false)
-        panel.revision++
+        panel.servers = servers.map(Servers.normalizeServer)
         settled()
         check(panel.projectStopSelected, "stable discovery preserves the action cursor")
         var path = Quickshell.env("LOCALHOST_TEST_ARTIFACTS")
@@ -1704,10 +1752,10 @@ ShellRoot {
         keyClick(Qt.Key_L)
         check(panel.projectStopSelected)
         var remaining = []
-        for (var i = 0; i < servers.count; i++)
-          if (servers.get(i).projectRoot !== "/work/atlas") remaining.push(servers.get(i))
-        Servers.syncServerModel(servers, remaining)
-        panel.revision++
+        for (var i = 0; i < servers.length; i++)
+          if (servers[i].projectRoot !== "/work/atlas") remaining.push(servers[i])
+        servers = remaining
+        panel.servers = servers.map(Servers.normalizeServer)
         settled()
         equal(panel.projectStopSelected, false, "removing the selected project clears its action cursor")
         keyClick(Qt.Key_Return)
@@ -1719,14 +1767,14 @@ ShellRoot {
         var proxy = {
           serverId: "proxy", name: "stack / proxy", source: "docker",
           containerId: "abcdef123456", projectRoot: "/work/stack", port: 80,
-          localUrl: "http://localhost:80", lanAvailable: true, sitesJson: JSON.stringify([
+          localUrl: "http://localhost:80", lanAvailable: true, sites: [
             { host: "cms.localhost", url: "http://cms.localhost/" },
             { host: "www.localhost", url: "http://www.localhost/", backend: { name: "web-1", containerId: "bbbbbbbbbbbb", sameProject: true } }
-          ])
+          ]
         }
-        Servers.syncServerModel(servers, [proxy])
+        servers = [proxy]
         panel.groupByProject = true
-        panel.revision++
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 4)
         equal(panel.resultCount, 2)
         equal(panel.serverCount, 2)
@@ -2040,11 +2088,15 @@ ShellRoot {
         mouseClick(header, header.width / 2, header.height / 2)
         tryCompare(list, "count", 12)
         var row = list.itemAtIndex(1).item
-        servers.setProperty(0, "name", "Renamed server")
-        servers.setProperty(0, "memoryBytes", 123 * 1048576)
-        panel.revision++
+        servers[0].name = "Renamed server"
+        servers[0].memoryBytes = 123 * 1048576
+        servers[0].cpuPercent = 157.25
+        servers[0].cpuHistory = [12.5,157.25]
+        panel.servers = servers.map(Servers.normalizeServer)
         tryVerify(function() { return row.server.name === "Renamed server" })
         equal(findChild(row, "serverMemory").text, "123 MiB")
+        equal(findChild(row, "serverCpu").text, "157% CPU")
+        equal(findChild(row, "cpuSparkline").samples[1], 157.25)
         mouseClick(row, row.width / 2, row.height / 2)
         equal(panel.selectedServer().serverId, "server-0")
         panel.focusNavigation()
@@ -2105,8 +2157,8 @@ ShellRoot {
         tryCompare(list, "count", 9)
         equal(panel.selectedProjectRoot, "/work/atlas")
         panel.panelActive = false
-        servers.append(Servers.normalizeServer({ serverId: "new", projectRoot: "/work/atlas", port: 3010 }))
-        panel.revision++
+        servers.push(Servers.normalizeServer({ serverId: "new", projectRoot: "/work/atlas", port: 3010 }))
+        panel.servers = servers.map(Servers.normalizeServer)
         wait(50)
         equal(panel.resultCount, 9)
         panel.panelActive = true
@@ -2114,9 +2166,9 @@ ShellRoot {
         equal(list.count, 9)
         equal(list.itemAtIndex(0).item.count, 4)
         equal(panel.selectedProjectRoot, "/work/atlas")
-        for (var i = servers.count - 1; i >= 0; i--)
-          if (servers.get(i).projectRoot === "/work/atlas") servers.remove(i)
-        panel.revision++
+        for (var i = servers.length - 1; i >= 0; i--)
+          if (servers[i].projectRoot === "/work/atlas") servers.splice(i, 1)
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 8)
         equal(panel.selectedServer().serverId, "server-1", "removed headers choose a surviving entry")
         verifyViewport()
@@ -2128,8 +2180,8 @@ ShellRoot {
         list.positionViewAtIndex(30, ListView.Beginning)
         settled()
         var before = list.contentY
-        servers.setProperty(30, "memoryBytes", 987 * 1048576)
-        panel.revision++
+        servers[30].memoryBytes = 987 * 1048576
+        panel.servers = servers.map(Servers.normalizeServer)
         settled()
         fuzzyCompare(list.contentY, before, 1)
         equal(panel.selectedProjectRoot, "/work/atlas")
@@ -2178,7 +2230,7 @@ ShellRoot {
           return [id, name, "node", "127.0.0.1:" + port + "->80/tcp", "/work/atlas", name, "atlas"]
         }
         publish([container("original", 6006, "storybook")])
-        var key = service.servers.get(0).serviceKey
+        var key = service.servers[0].serviceKey
         var rules = {}
         rules[key] = { name: "atlas / storybook", cwd: "/work/atlas" }
         service.skippedServices = rules
@@ -2187,7 +2239,7 @@ ShellRoot {
         equal(service.diagnostics[0].serviceKey, key, "the saved rule is available offline")
         publish([container("new", 6007, "storybook"), container("other", 6006, "frontend")])
         equal(service.serverCount, 1)
-        equal(service.servers.get(0).port, 6006)
+        equal(service.servers[0].port, 6006)
         check(service.diagnostics[0].detail.includes(":6007"))
         service.skippedServices = {}
         equal(service.serverCount, 2)
@@ -2201,7 +2253,7 @@ ShellRoot {
         var listeners = []
         for (var i = 0; i < 45; i++) listeners.push({ pid: 410, port: 4000 + i, process: "helper" })
         native.pendingListeners = listeners
-        native.cacheMetadata(JSON.stringify({ ok: true, processes: [] }), "")
+        native.applyMetadata({ processes: {} })
         equal(native.diagnostics.length, 45, "metadata exclusions survive both discovery stages")
         docker.pendingDiagnostics = []
         docker.pendingContexts = listeners.map(function(listener) {
@@ -2226,7 +2278,7 @@ ShellRoot {
         var rows = fixtures(2)
         rows[0].pid = 2147483647
         rows[1].pid = 2147483646
-        Servers.syncServerModel(service.servers, rows)
+        service.servers = rows
         var process = findChild(service, "serverActionProcess")
         function missingHelper() {
           if (process.command[1] === service.helperPath)
@@ -2259,7 +2311,7 @@ ShellRoot {
         rows.push(Servers.normalizeServer(Object.assign({}, rows[0], {
           serverId: "shared-port", port: 3002
         })))
-        Servers.syncServerModel(service.servers, rows)
+        service.servers = rows
         var process = findChild(service, "serverActionProcess")
         var commands = []
         var succeed = false
@@ -2276,7 +2328,7 @@ ShellRoot {
         actionSpy.target = service
         actionSpy.clear()
         check(service.stopProject("/tmp/fixtures"))
-        service.servers.clear()
+        service.servers = []
         tryCompare(service, "actionBusy", false, 5000)
         equal(commands.length, 3, "the snapshot survives model churn and deduplicates shared ports")
         equal(commands[0][2], "process-action")
@@ -2300,7 +2352,7 @@ ShellRoot {
           "successful force stop clears that process's recovery state")
         check(service.forceStopSourceKeys[Sources.key(rows[1])],
           "stopping one process preserves the other's Force stop")
-        Servers.syncServerModel(service.servers, rows)
+        service.servers = rows
         check(service.stopProject("/tmp/fixtures"))
         tryCompare(service, "actionBusy", false, 5000)
         equal(commands.length, 7)
@@ -2318,8 +2370,8 @@ ShellRoot {
         var secondPort = Number(Quickshell.env("LOCALHOST_TEST_SECOND_PORT"))
         var service = createTemporaryObject(serviceComponent, tests, { alwaysIncludePorts: port + "," + secondPort, panelActive: true })
         function detected() {
-          for (var i = 0; i < service.servers.count; i++) {
-            var server = service.servers.get(i)
+          for (var i = 0; i < service.servers.length; i++) {
+            var server = service.servers[i]
             if (server.port === port) return Servers.normalizeServer(server)
           }
           return null
@@ -2330,8 +2382,8 @@ ShellRoot {
         equal(server.lanAvailable, false)
         equal(server.projectRoot, Quickshell.env("LOCALHOST_TEST_PROJECT_ROOT"))
         tryVerify(function() {
-          for (var i = 0; i < service.servers.count; i++)
-            if (service.servers.get(i).port === secondPort) return true
+          for (var i = 0; i < service.servers.length; i++)
+            if (service.servers[i].port === secondPort) return true
           return false
         }, 5000, "two HTTP listeners from the same process are retained")
         check(server.startTime > 0)
@@ -2343,12 +2395,12 @@ ShellRoot {
         // Only the disposable fixture is eligible for this integration action.
         equal(server.pid, Number(Quickshell.env("LOCALHOST_TEST_PID")))
         var shared = []
-        for (var i = 0; i < service.servers.count; i++) {
-          var candidate = service.servers.get(i)
+        for (var i = 0; i < service.servers.length; i++) {
+          var candidate = service.servers[i]
           if (candidate.pid === server.pid) shared.push(candidate)
         }
         check(shared.length >= 2, "fixture process exposes two ports")
-        equal(Memory.memoryBreakdown(shared).serverBytes, server.memoryBytes,
+        equal(Resources.memoryBreakdown(shared).serverBytes, server.memoryBytes,
           "shared process RAM is counted once")
         check(server.serviceKey.indexOf("native:") === 0)
         var skips = {}
@@ -2361,8 +2413,13 @@ ShellRoot {
         equal(detected().pid, server.pid, "restore leaves both port preferences and the running process intact")
         tryVerify(function() {
           var refreshed = detected()
-          return refreshed && Memory.parseMemoryHistory(refreshed.memoryHistoryJson).length >= 2
+          return refreshed && refreshed.memoryHistory.length >= 2
         }, 5000, "live RAM history gains samples independently of scans")
+        check(detected().cpuPercent >= 0, "live CPU usage is available after two samples")
+        check(service.systemCpu.cores > 0 && service.systemCpu.percent >= 0 && service.systemCpu.percent <= 100,
+          "live system CPU usage is available after two samples")
+        for (let listener of service.servers)
+          if (listener.port === secondPort) compare(listener.cpuHistory, detected().cpuHistory)
         tryCompare(service, "scanning", false, 5000)
         var failedCache = {}
         var nativeDiscovery = findChild(service, "nativeDiscovery")
@@ -2371,7 +2428,8 @@ ShellRoot {
         }).context
         failedCache[Discovery.probeCacheKey(context)] = { scheme: "", attempts: 2, expiresAt: Date.now() + 15000 }
         nativeDiscovery.probeCache = failedCache
-        service.servers.clear()
+        service.catalog = []
+        service.servers = []
         service.refresh()
         tryVerify(function() { return detected() !== null }, 5000,
           "manual refresh discovers a ready server despite a cached failed probe")
@@ -2382,7 +2440,7 @@ ShellRoot {
         var other = Servers.normalizeServer({ serverId: "other-project", pid: 2147483646,
           startTime: 1, projectRoot: "/unrelated", localUrl: server.localUrl })
         var targets = [stale, server, Object.assign({}, server, { serverId: "second-port", port: secondPort }), other]
-        Servers.syncServerModel(service.servers, targets)
+        service.servers = targets
         actionSpy.target = service
         actionSpy.clear()
         check(service.stopProject(server.projectRoot))
@@ -2404,15 +2462,15 @@ ShellRoot {
         var port = Number(Quickshell.env("LOCALHOST_TEST_PORT"))
         var service = createTemporaryObject(serviceComponent, tests, { includeDocker: true, alwaysIncludePorts: String(port) })
         tryVerify(function() {
-          for (var i = 0; i < service.servers.count; i++)
-            if (service.servers.get(i).port === port && service.servers.get(i).source === "process") return true
+          for (var i = 0; i < service.servers.length; i++)
+            if (service.servers[i].port === port && service.servers[i].source === "process") return true
           return false
         }, 5000, "native listener is published independently")
         var docker = findChild(service, "dockerDiscovery")
         equal(docker.warnings.length, 0, "native result arrived before the slow Docker request finished")
         equal(docker.scanning, true, "Docker is still waiting while native results are usable")
         tryVerify(function() { return docker.warnings.length > 0 }, 5000)
-        check(service.servers.count > 0, "Docker failure preserves native results")
+        check(service.servers.length > 0, "Docker failure preserves native results")
       }
 
       function test_resource_cadence_and_history_follow_samples() {
@@ -2428,10 +2486,10 @@ ShellRoot {
         service.finishResourceSample(JSON.stringify({ ok: true, processes: [
           { pid: 410, uid: service.currentUid, startTime: 100, memoryBytes: 1048576 }
         ], containers: {}, systemMemory: { totalBytes: 10000000, availableBytes: 5000000 } }), false, 0)
-        equal(Memory.parseMemoryHistory(service.servers.get(0).memoryHistoryJson).length, 1)
+        equal(service.servers[0].memoryHistory.length, 1)
         service.publishServers()
         service.publishServers()
-        equal(Memory.parseMemoryHistory(service.servers.get(0).memoryHistoryJson).length, 1,
+        equal(service.servers[0].memoryHistory.length, 1,
           "discovery does not duplicate a stale RAM sample")
         service.panelActive = true
         equal(service.nativeResourceIntervalMs, 2000)
@@ -2439,7 +2497,7 @@ ShellRoot {
         equal(service.dockerDiscoveryIntervalSec, 5)
       }
 
-      function test_independent_ram_results_preserve_identity_and_system_totals() {
+      function test_independent_resource_results_preserve_identity_and_system_totals() {
         var service = createTemporaryObject(serviceComponent, tests, { includeDocker: true })
         var native = findChild(service, "nativeDiscovery")
         var docker = findChild(service, "dockerDiscovery")
@@ -2453,24 +2511,50 @@ ShellRoot {
           process: { cwd: "" }, framework: { name: "Docker", id: "docker" }
         } }]
         service.publishServers()
-        equal(service.servers.count, 2)
-        service.finishResourceSample(JSON.stringify({ ok: true, processes: [
-          { pid: 410, uid: service.currentUid, startTime: 100, memoryBytes: 1048576 }
-        ], systemMemory: { totalBytes: 10000000, availableBytes: 5000000 } }), false, 0)
-        service.finishResourceSample(JSON.stringify({ ok: true, containers: { abc123def456: 2097152 } }), true, 0)
-        equal(service.servers.get(0).memoryBytes, 1048576)
-        equal(service.servers.get(1).memoryBytes, 2097152)
+        equal(service.servers.length, 2)
+        function nativeSample(seconds, time) {
+          service.finishResourceSample(JSON.stringify({ ok: true, processes: [
+            { pid: 410, uid: service.currentUid, startTime: 100, memoryBytes: 1048576,
+              cpuSeconds: seconds, sampledAt: time }
+          ], systemCpu: { cores: 4, totalTicks: time * 400, idleTicks: time * 300 },
+            systemMemory: { totalBytes: 10000000, availableBytes: 5000000 } }), false, 0)
+        }
+        nativeSample(10, 10)
+        equal(service.servers[0].cpuPercent, -1, "first sample establishes a baseline")
+        service.finishResourceSample(JSON.stringify({ ok: true, containers: {
+          abc123def456: { memoryBytes: 2097152, cpuPercent: 125.5 }
+        } }), true, 0)
+        equal(service.systemCpu.cores, 4, "Docker sampling preserves the native CPU baseline")
+        nativeSample(10.25, 12)
+        equal(service.systemCpu.percent, 25)
+        service.publishServers()
+        equal(service.servers[0].cpuPercent, 12.5)
+        compare(service.servers[0].cpuHistory, [12.5])
+        equal(service.servers[1].cpuPercent, 125.5)
+        compare(service.servers[1].cpuHistory, [125.5])
+        equal(service.servers[0].memoryBytes, 1048576)
+        equal(service.servers[1].memoryBytes, 2097152)
         equal(service.systemMemory.totalBytes, 10000000, "Docker sampling does not erase system totals")
         native.readyContexts[0].context.process.startTime = 101
         service.publishServers()
-        equal(service.servers.get(0).memoryBytes, -1, "PID reuse drops the previous memory sample")
+        equal(service.servers[0].memoryBytes, -1, "PID reuse drops the previous memory sample")
+        equal(service.servers[0].cpuPercent, -1)
+        compare(service.servers[0].cpuHistory, [])
+        native.readyContexts = []
+        service.publishServers()
+        var dockerRows = service.servers
+        nativeSample(11, 14)
+        equal(service.servers, dockerRows, "system samples leave Docker rows untouched")
+        equal(service.systemCpu.totalTicks, 5600)
         service.includeDocker = false
-        service.finishResourceSample(JSON.stringify({ ok: true, containers: { abc123def456: 9999999 } }), true, 0)
-        equal(service.servers.count, 1, "late Docker RAM cannot restore a disabled source")
+        service.finishResourceSample(JSON.stringify({ ok: true, containers: {
+          abc123def456: { memoryBytes: 9999999, cpuPercent: 90 }
+        } }), true, 0)
+        equal(service.servers.length, 0, "late Docker RAM cannot restore a disabled source")
         equal(service.resourceByKey["docker:abc123def456"], undefined)
       }
 
-      function test_failed_and_partial_ram_samples_invalidate_only_their_source() {
+      function test_failed_and_partial_resource_samples_invalidate_only_their_source() {
         var service = createTemporaryObject(serviceComponent, tests, { includeDocker: true })
         findChild(service, "nativeDiscovery").readyContexts = [{ scheme: "http", context: {
           listener: { pid: 410, port: 3000, process: "node", addresses: ["127.0.0.1"] },
@@ -2487,16 +2571,21 @@ ShellRoot {
         var nativeSample = JSON.stringify({ ok: true, processes: [
           { pid: 410, uid: service.currentUid, startTime: 100, memoryBytes: 1048576 }
         ], systemMemory: { totalBytes: 10000000, availableBytes: 5000000 } })
-        var dockerSample = JSON.stringify({ ok: true, containers: { abc123def456: 2097152, def456abc123: 3145728 } })
+        var dockerSample = JSON.stringify({ ok: true, containers: {
+          abc123def456: { memoryBytes: 2097152, cpuPercent: 7 }, def456abc123: { memoryBytes: 3145728, cpuPercent: 30 }
+        } })
         service.finishResourceSample(nativeSample, false, 0)
         service.finishResourceSample(dockerSample, true, 0)
 
-        service.finishResourceSample(JSON.stringify({ ok: true, containers: { abc123def456: 4194304 } }), true, 0)
-        equal(service.servers.get(1).memoryBytes, 4194304, "partial samples retain successful readings")
-        equal(service.servers.get(2).memoryBytes, -1, "missing container readings become unavailable")
-        equal(Memory.parseMemoryHistory(service.servers.get(2).memoryHistoryJson).length, 0)
-        var rows = [service.servers.get(0), service.servers.get(1), service.servers.get(2)]
-        equal(Memory.memoryBreakdown(rows, service.systemMemory).serverBytes, 5242880,
+        service.finishResourceSample(JSON.stringify({ ok: true, containers: { abc123def456: { memoryBytes: 4194304, cpuPercent: 0 } } }), true, 0)
+        equal(service.servers[1].memoryBytes, 4194304, "partial samples retain successful readings")
+        equal(service.servers[2].memoryBytes, -1, "missing container readings become unavailable")
+        compare(service.servers[1].cpuHistory, [7,0])
+        equal(service.servers[2].cpuPercent, -1)
+        compare(service.servers[2].cpuHistory, [])
+        equal(service.servers[2].memoryHistory.length, 0)
+        var rows = [service.servers[0], service.servers[1], service.servers[2]]
+        equal(Resources.memoryBreakdown(rows, service.systemMemory).serverBytes, 5242880,
           "unavailable readings are excluded from the RAM total")
 
         var failures = [
@@ -2507,23 +2596,24 @@ ShellRoot {
         for (var i = 0; i < failures.length; i++) {
           service.finishResourceSample(dockerSample, true, 0)
           service.finishResourceSample(failures[i].raw, true, failures[i].code)
-          equal(service.servers.get(1).memoryBytes, -1, "failed Docker samples invalidate previous readings")
-          equal(service.servers.get(2).memoryBytes, -1)
-          equal(service.servers.get(0).memoryBytes, 1048576, "Docker failures preserve native readings")
+          equal(service.servers[1].memoryBytes, -1, "failed Docker samples invalidate previous readings")
+          equal(service.servers[2].memoryBytes, -1)
+          compare(service.servers[1].cpuHistory, [])
+          equal(service.servers[0].memoryBytes, 1048576, "Docker failures preserve native readings")
           equal(service.systemMemory.totalBytes, 10000000, "Docker failures preserve system totals")
-          equal(Memory.parseMemoryHistory(service.servers.get(1).memoryHistoryJson).length, 0)
+          equal(service.servers[1].memoryHistory.length, 0)
         }
 
         service.finishResourceSample(dockerSample, true, 0)
-        equal(service.servers.get(1).memoryBytes, 2097152, "a later successful sample recovers")
-        equal(Memory.parseMemoryHistory(service.servers.get(1).memoryHistoryJson).length, 1)
+        equal(service.servers[1].memoryBytes, 2097152, "a later successful sample recovers")
+        equal(service.servers[1].memoryHistory.length, 1)
         service.finishResourceSample(nativeSample, false, 1)
-        equal(service.servers.get(0).memoryBytes, -1, "native failures also invalidate previous readings")
+        equal(service.servers[0].memoryBytes, -1, "native failures also invalidate previous readings")
         equal(service.systemMemory.totalBytes, -1)
-        equal(service.servers.get(1).memoryBytes, 2097152, "native failures preserve Docker readings")
+        equal(service.servers[1].memoryBytes, 2097152, "native failures preserve Docker readings")
         check(service.resourceWarning !== "")
         service.finishResourceSample(nativeSample, false, 0)
-        equal(service.servers.get(0).memoryBytes, 1048576)
+        equal(service.servers[0].memoryBytes, 1048576)
         equal(service.systemMemory.totalBytes, 10000000)
         equal(service.resourceWarning, "")
       }
@@ -2571,36 +2661,40 @@ ShellRoot {
         rows[0].gitBranch = "main"
         rows[1].gitBranch = "feature"
         rows[1].projectRoot = "/work/second/shop"
-        Servers.syncServerModel(servers, rows)
-        panel.revision++
+        servers = rows
+        panel.servers = servers.map(Servers.normalizeServer)
         equal(panel.memoryStats.projects.map(project => project.label).join(","), "fixtures · main,shop · feature")
-        servers.remove(1)
-        panel.revision++
+        servers.splice(1, 1)
+        panel.servers = servers.map(Servers.normalizeServer)
         equal(panel.memoryStats.projects[0].label, "fixtures")
       }
 
-      function test_memory_samples_update_existing_hover_targets() {
-        var segment = findChild(panel, "memorySegment")
-        var before = segment.modelData.bytes
-        servers.setProperty(0, "memoryBytes", 0)
-        panel.revision++
+      function test_memory_tooltip_tracks_new_samples_under_the_pointer() {
+        var bar = findChild(panel, "memoryBar")
+        var tooltip = findChild(bar, "resourceTooltip")
+        panel.systemMemory = { totalBytes: 32768 * 1048576, availableBytes: 4096 * 1048576 }
         settled()
-        check(segment === findChild(panel, "memorySegment"))
-        equal(segment.modelData.bytes, before - 10 * 1048576)
+        mouseMove(bar, bar.width * 0.1, bar.height / 2)
+        tryCompare(tooltip, "opened", true)
+        equal(tooltip.text, "fixtures · 12.45 GiB")
+        servers[0].memoryBytes = 0
+        panel.servers = servers.map(Servers.normalizeServer)
+        tryCompare(tooltip, "text", "fixtures · 12.44 GiB")
+        settled()
         equal(panel.currentServer.memoryBytes, 0)
       }
 
       function test_memory_summary_updates_once_per_published_sample() {
         var rows = fixtures(8)
-        Servers.syncServerModel(servers, rows)
-        panel.revision++
+        servers = rows
+        panel.servers = servers.map(Servers.normalizeServer)
         var changes = 0
         function countChange() { changes++ }
         panel.memoryStatsChanged.connect(countChange)
         try {
           for (let row of rows) row.memoryBytes = 1024
-          Servers.syncServerModel(servers, rows)
-          panel.revision++
+          servers = rows
+          panel.servers = servers.map(Servers.normalizeServer)
           equal(changes, 1)
           equal(panel.memoryStats.serverBytes, 8192)
           panel.systemMemory = { totalBytes: 32768, availableBytes: 4096 }
@@ -2611,24 +2705,17 @@ ShellRoot {
       }
 
       function test_memory_summary_and_row_label() {
-        Servers.syncServerModel(servers, fixtures(2))
-        panel.revision++
+        servers = fixtures(2)
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 2)
         tryCompare(findChild(panel, "totalMemory"), "text", "16.00 GiB")
         tryCompare(findChild(panel, "trackedMemory"), "text", "30 MiB")
         var memoryBar = findChild(panel, "memoryBar")
         check(memoryBar !== null)
-        var firstSegment = findChild(panel, "memorySegment")
-        check(firstSegment !== null && firstSegment.width > 0)
-        var otherSegment = findChild(panel, "otherMemorySegment")
-        var freeSegment = findChild(panel, "freeMemorySegment")
-        check(otherSegment.width > 0 && freeSegment.width > 0)
-        equal(panel.memoryStats.projects.length, 1)
-        equal(firstSegment.modelData.label, "fixtures")
-        equal(firstSegment.modelData.bytes, 30 * 1048576)
-        check(Math.abs(firstSegment.width
-          + otherSegment.width + freeSegment.width - memoryBar.width) < 2,
-          "memory buckets fill the system RAM bar")
+        equal(memoryBar.segments[0].tip, "fixtures · 30 MiB")
+        equal(memoryBar.segments.length, 3)
+        check(memoryBar.segments.every(segment => segment.fraction > 0))
+        fuzzyCompare(memoryBar.segments.reduce((sum, segment) => sum + segment.fraction, 0), 1, 0.001)
         waitForRendering(memoryBar)
         wait(50)
         var barPixels = grabImage(panel)
@@ -2644,6 +2731,13 @@ ShellRoot {
         var rowMemory = findChild(panel, "serverMemory")
         check(rowMemory !== null)
         equal(rowMemory.text, "10 MiB")
+        var cpu = findChild(panel, "serverCpu")
+        equal(cpu.text, "12.5% CPU")
+        check(cpu.visible && !cpu.truncated)
+        var cpuSparkline = findChild(panel, "cpuSparkline")
+        equal(cpuSparkline.samples.length, 4)
+        check(cpuSparkline.visible)
+        check(cpu.mapToItem(panel, 0, cpu.height).y <= rowMemory.mapToItem(panel, 0, 0).y)
         var sparkline = findChild(panel, "memorySparkline")
         check(sparkline !== null)
         equal(sparkline.samples.length, 8)
@@ -2654,8 +2748,8 @@ ShellRoot {
           for (var y = 0; y < pixels.height; y++)
             if (pixels.alpha(x, y) > 0) painted = true
         check(painted, "sparkline has visible pixels")
-        Servers.syncServerModel(servers, fixtures(7))
-        panel.revision++
+        servers = fixtures(7)
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 7)
         waitForRendering(panel)
         var path = Quickshell.env("LOCALHOST_TEST_ARTIFACTS")
@@ -2663,14 +2757,18 @@ ShellRoot {
       }
 
       function test_system_memory_remains_when_server_list_is_empty() {
-        servers.clear()
-        panel.revision++
+        servers = []
+        panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 0)
         tryCompare(findChild(panel, "totalMemory"), "text", "16.00 GiB")
         tryCompare(findChild(panel, "trackedMemory"), "text", "—")
-        waitForRendering(panel)
-        check(findChild(panel, "otherMemorySegment").width > 0)
-        check(findChild(panel, "freeMemorySegment").width > 0)
+        equal(findChild(panel, "trackedCpu").text, "—")
+        equal(findChild(panel, "systemCpu").text, "32.0%")
+        for (let name of ["cpuBar", "memoryBar"]) {
+          let segments = findChild(panel, name).segments
+          equal(segments.length, 2)
+          check(segments.every(segment => segment.fraction > 0))
+        }
       }
 
       onCompletedChanged: if (completed) console.log("LOCALHOST_RESULT " + JSON.stringify({
