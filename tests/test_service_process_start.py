@@ -26,7 +26,7 @@ ShellRoot {
       radar.currentUid = 1000
       radar.systemMemory = { totalBytes: 100, availableBytes: 50 }
       radar.sampleResources(true)
-      tryCompare(radar, "resourceWarning", "RAM sampling is unavailable")
+      tryCompare(radar, "resourceWarning", "CPU and RAM sampling is unavailable")
       compare(radar.systemMemory.totalBytes, -1)
     }
     onCompletedChanged: if (completed) console.log("SERVICE_TEST_RESULT " + JSON.stringify({
@@ -58,6 +58,13 @@ ShellRoot {
     }
     function test_commands_finish() {
       tryCompare(firewall, "rulesUnreadable", true)
+      var rules = findChild(firewall, "firewallRulesProcess")
+      var refreshes = 0
+      rules.completed.connect(function() { refreshes++ })
+      firewall.refresh()
+      firewall.refresh()
+      firewall.refresh()
+      tryVerify(function() { return refreshes === 2 && !rules.busy })
       var server = { lanInterface: "eth0", lanSubnet: "192.168.1.0/24", port: 3000 }
       firewall.requestQr(server, true)
       tryCompare(tests, "notice", "Could not check LAN access")

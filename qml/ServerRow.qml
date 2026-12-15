@@ -6,7 +6,7 @@ import qs.Commons
 import qs.Commons as Theme
 import qs.Ui
 import "Frameworks.js" as Frameworks
-import "Memory.js" as Memory
+import "Resources.js" as Resources
 
 Item {
   id: row
@@ -22,12 +22,46 @@ Item {
   readonly property string frameworkIcon: server.siteLink && !server.containerId
     ? "\uf0ac" : Frameworks.frameworkIcon(server.frameworkId)
   readonly property string detail: server.projectPath && server.projectPath !== "." ? server.projectPath : ""
-  readonly property var memoryHistory: Memory.parseMemoryHistory(server.memoryHistoryJson)
 
   signal rowSelected()
   signal openRequested()
 
   implicitHeight: Math.max(Style.font.body + Style.font.caption + Style.space(6), Style.space(28)) + Style.space(14)
+
+  component ResourceLine: RowLayout {
+    id: line
+    required property bool cpu
+    required property var samples
+    required property string value
+    required property bool available
+    required property string tip
+    spacing: Style.space(9)
+
+    ResourceSparkline {
+      objectName: line.cpu ? "cpuSparkline" : "memorySparkline"
+      Layout.preferredWidth: Style.space(62)
+      Layout.preferredHeight: Style.space(14)
+      samples: line.samples
+      minimumPeak: line.cpu ? 100 : 0
+      lineColor: line.cpu ? row.dim : row.memoryColor
+    }
+    Text {
+      objectName: line.cpu ? "serverCpu" : "serverMemory"
+      Layout.preferredWidth: Math.max(Style.space(66), Style.font.caption * 6)
+      textFormat: Text.PlainText
+      text: line.value
+      color: line.available ? row.foreground : row.dim
+      font.family: Style.font.family
+      font.pixelSize: Style.font.caption
+      horizontalAlignment: Text.AlignRight
+      elide: Text.ElideRight
+    }
+    HoverHandler { id: resourceHover }
+    PanelToolTip {
+      visible: resourceHover.hovered
+      text: line.tip
+    }
+  }
 
   CursorSurface {
     id: highlight
@@ -172,37 +206,24 @@ Item {
       }
     }
 
-    Item {
+    Column {
       visible: !row.server.siteLink || !!row.server.containerId
-      Layout.preferredWidth: Style.space(62)
-      Layout.preferredHeight: Style.space(20)
+      spacing: Style.space(1)
 
-      MemorySparkline {
-        anchors.fill: parent
-        samples: row.memoryHistory
-        lineColor: row.memoryColor
-        opacity: row.server.memoryBytes >= 0 ? 1 : 0.35
+      ResourceLine {
+        cpu: true
+        samples: row.server.cpuHistory
+        value: Resources.formatCpu(row.server.cpuPercent)
+        available: row.server.cpuPercent >= 0
+        tip: available ? "Recent CPU usage · 100% is one full core" : "Waiting for CPU samples"
       }
-      HoverHandler { id: memoryHover }
-      PanelToolTip {
-        visible: memoryHover.hovered
-        text: row.server.memoryBytes >= 0
-          ? "Recent server RAM · last " + row.memoryHistory.length + " samples"
-          : "RAM usage unavailable"
+      ResourceLine {
+        cpu: false
+        samples: row.server.memoryHistory
+        value: Resources.formatMemory(row.server.memoryBytes)
+        available: row.server.memoryBytes >= 0
+        tip: available ? "Recent server RAM · last " + samples.length + " samples" : "RAM usage unavailable"
       }
-    }
-
-    Text {
-      objectName: "serverMemory"
-      visible: !row.server.siteLink || !!row.server.containerId
-      Layout.preferredWidth: Style.space(66)
-      textFormat: Text.PlainText
-      text: Memory.formatMemory(row.server.memoryBytes)
-      color: row.server.memoryBytes >= 0 ? row.foreground : row.dim
-      font.family: Style.font.family
-      font.pixelSize: Style.font.caption
-      horizontalAlignment: Text.AlignRight
-      elide: Text.ElideRight
     }
 
     Button {

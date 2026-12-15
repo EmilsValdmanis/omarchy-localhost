@@ -86,3 +86,10 @@ test("each server retains the interface and subnet belonging to its LAN URL", ()
   context.listener.addresses = ["10.99.0.8"]
   assert.equal(Discovery.serverFromContext(context, "http", route, interfaces).lanInterface, "")
 })
+
+test("an incomplete address or mask cannot expand a firewall rule", () => {
+  for (const invalid of ["1..3.4", "1.2.3.4/", "1.2.3.4/0/24", "0x1.2.3.4", "1.2.3.4/33"])
+    assert.equal(Network.cidrBounds(invalid), null)
+  assert.deepEqual(plain(Network.cidrBounds("0.0.0.0/0")), { first: 0, last: 4294967295 })
+  assert.deepEqual(plain(Network.cidrBounds("1.2.3.4")), plain(Network.cidrBounds("1.2.3.4/32")))
+})

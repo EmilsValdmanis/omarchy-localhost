@@ -21,7 +21,7 @@ test("project stops snapshot only their project and deduplicate processes and co
   ]
   const targets = Actions.projectStopTargets(rows, "/work/atlas")
   assert.deepEqual(plain(targets.map(row => row.serverId)), ["web", "api", "reused-pid"])
-  const group = Servers.projectGroups(rows.slice(0, 2), rows)["/work/atlas"]
+  const group = Servers.panelSnapshot(rows).groups["/work/atlas"]
   assert.equal(group.stopCount, targets.length)
   assert.equal(Actions.projectStopHint(group), "Stop all 3 servers in atlas")
   native.pid = 999
@@ -85,9 +85,9 @@ test("two proxy URLs and a published port share one backend target and memory sa
   const backend = { name: "cms-1", containerId: "bbbbbbbbbbbb", sameProject: true }
   const proxy = { source: "docker", projectRoot: "/stack", serverId: "proxy", port: 8080,
     containerId: "aaaaaaaaaaaa", memoryBytes: 11,
-    sitesJson: JSON.stringify(["cms.localhost", "admin.localhost"].map(host => ({
+    sites: ["cms.localhost", "admin.localhost"].map(host => ({
       host, url: "http://" + host + ":8080/", backend, memoryBytes: 22
-    }))) }
+    })) }
   const direct = { ...backend, source: "docker", projectRoot: "/stack", memoryBytes: 22 }
   const rows = [proxy, direct]
   assert.equal(Servers.countRows(Servers.targets([proxy])), 2)
@@ -96,20 +96,20 @@ test("two proxy URLs and a published port share one backend target and memory sa
     [proxy.containerId, backend.containerId])
   assert.deepEqual(plain(Actions.projectStopTargets(rows, "/stack").map(row => row.containerId)),
     [proxy.containerId, backend.containerId])
-  const memory = loadQmlJs("Memory.js").memoryBreakdown(Servers.targets(rows))
+  const memory = loadQmlJs("Resources.js").memoryBreakdown(Servers.targets(rows))
   assert.equal(memory.serverBytes, 33)
   assert.equal(memory.measured, 2)
   backend.sameProject = false
-  proxy.sitesJson = JSON.stringify([{ host: "cms.localhost", url: "http://cms.localhost:8080/", backend }])
+  proxy.sites = [{ host: "cms.localhost", url: "http://cms.localhost:8080/", backend }]
   assert.deepEqual(plain(Actions.projectStopTargets([proxy], "/stack").map(row => row.containerId)),
     [proxy.containerId], "project stops exclude backends owned by another project")
   assert.equal(Servers.targets([proxy]).length, 2, "both containers still provide row memory samples")
 })
 
-test("RAM-only proxy children expose URL actions and stay outside project stops", () => {
+test("Read-only proxy children expose URL actions and stay outside project stops", () => {
   const backend = { name: "app", containerId: "bbbbbbbbbbbb", memoryOnly: true, sameProject: true }
   const proxy = { source: "docker", projectRoot: "/stack", containerId: "aaaaaaaaaaaa",
-    sitesJson: JSON.stringify([{ host: "app.localhost", url: "http://app.localhost/", backend }]) }
+    sites: [{ host: "app.localhost", url: "http://app.localhost/", backend }] }
   const site = Servers.normalizeServer(Servers.siteRows(proxy)[0])
   for (const action of ["restart", "stop"]) assert.equal(Actions.actionEnabled(Actions.ACTIONS[action], site), false)
   for (const action of ["open", "copyLocal"]) assert.equal(Actions.actionEnabled(Actions.ACTIONS[action], site), true)

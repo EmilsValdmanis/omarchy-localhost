@@ -13,7 +13,8 @@ def measure(plugin, size):
         runtime.add_omarchy_imports()
         runtime.add_import("Subject", plugin)
         runtime.env["BENCH_SERVERS"] = str(size)
-        source = (REPO / "tests/qml/benchmark.qml").read_text()
+        fixture = plugin / "tests/qml/benchmark.qml"
+        source = (fixture if fixture.exists() else REPO / "tests/qml/benchmark.qml").read_text()
         result = runtime.run(source, timeout=60)
         output = output_of(result)
         if result.returncode or RUNTIME_ERRORS.search(output):

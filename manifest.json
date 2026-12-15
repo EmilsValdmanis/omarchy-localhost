@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "emils.localhost",
   "name": "Localhost",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "author": "Emil Valdmanis",
   "license": "MIT",
   "description": "Discover local development servers, open them instantly, and send LAN-ready projects to your phone with a QR code.",
@@ -13,7 +13,7 @@
   },
   "barWidget": {
     "displayName": "Localhost",
-    "description": "Live development servers, LAN reachability, QR sharing, and project controls.",
+    "description": "Live development servers, CPU and RAM trends, LAN sharing, and project controls.",
     "category": "Development",
     "aliases": ["dev-server", "localhost", "ports"],
     "allowMultiple": false,

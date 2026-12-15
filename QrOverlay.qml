@@ -13,14 +13,7 @@ Item {
   property var manifest: null
 
   readonly property bool opened: qr.opened
-  readonly property bool loading: qr.loading
-  readonly property string projectName: qr.projectName
-  readonly property string framework: qr.framework
   readonly property string url: qr.url
-  readonly property string error: qr.error
-  readonly property int qrSize: qr.qrSize
-  readonly property var qrRows: qr.qrRows
-  readonly property bool showingQr: qr.showingQr
 
   Internal.QrService { id: qr }
 

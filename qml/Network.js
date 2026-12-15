@@ -81,8 +81,9 @@ function ipv4Number(address) {
   if (parts.length !== 4) return -1
   var value = 0
   for (var index = 0; index < parts.length; index++) {
+    if (!/^\d{1,3}$/.test(parts[index])) return -1
     var part = Number(parts[index])
-    if (!Number.isInteger(part) || part < 0 || part > 255) return -1
+    if (part > 255) return -1
     value = value * 256 + part
   }
   return value
@@ -90,9 +91,10 @@ function ipv4Number(address) {
 
 function cidrBounds(cidr) {
   var parts = String(cidr || "").split("/")
+  if (parts.length > 2 || (parts.length === 2 && !/^\d{1,2}$/.test(parts[1]))) return null
   var address = ipv4Number(parts[0])
   var prefix = parts.length === 1 ? 32 : Number(parts[1])
-  if (address < 0 || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) return null
+  if (address < 0 || prefix > 32) return null
   var size = Math.pow(2, 32 - prefix)
   var first = Math.floor(address / size) * size
   return { first: first, last: first + size - 1 }

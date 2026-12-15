@@ -15,12 +15,14 @@ var secondary = [
   { action: ACTIONS.skip, icon: "\uf05e", tip: "Skip this port for all listeners. Restore it from Skipped." },
   { action: ACTIONS.stop, icon: "\uf04d", tip: "Stop server" }
 ]
-var visibleOrder = primary.concat(secondary).map(function(entry) { return entry.action })
-var siteActions = primary.slice(0, 2)
-var siteActionOrder = siteActions.map(function(entry) { return entry.action })
+var serverOrder = primary.concat(secondary).map(function(entry) { return entry.action })
+var siteOrder = [ACTIONS.open, ACTIONS.copyLocal]
+var backendOrder = siteOrder.concat([ACTIONS.restart, ACTIONS.stop])
 
-var backendActions = secondary.filter(function(entry) { return entry.action === ACTIONS.restart || entry.action === ACTIONS.stop })
-var backendOrder = siteActionOrder.concat([ACTIONS.restart, ACTIONS.stop])
+function orderFor(server) {
+  if (!server?.siteLink) return serverOrder
+  return server.containerId && !server.memoryOnly ? backendOrder : siteOrder
+}
 
 function actionUrl(server, shareOverLan) {
   if (!server) return ""
@@ -51,8 +53,10 @@ function projectStopHint(group) {
 }
 
 function actionEnabled(index, server, busy) {
-  if (server?.siteLink && !server.memoryOnly && server.containerId && (index === ACTIONS.restart || index === ACTIONS.stop)) return !busy
-  if (server && server.siteLink) return siteActionOrder.indexOf(index) !== -1 && !!server.localUrl
+  if (server?.siteLink) {
+    if (!orderFor(server).includes(index)) return false
+    return index === ACTIONS.restart || index === ACTIONS.stop ? !busy : !!server.localUrl
+  }
   return !!server && (!busy || (index !== ACTIONS.restart && index !== ACTIONS.stop))
     && ((index !== ACTIONS.copyLan && index !== ACTIONS.qr) || actionUrl(server, true) !== "")
     && ((index !== ACTIONS.open && index !== ACTIONS.copyLocal) || !!server.localUrl)

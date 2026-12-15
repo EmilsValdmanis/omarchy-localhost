@@ -9,19 +9,18 @@ import qs.Ui
 import "Actions.js" as Actions
 import "Diagnostics.js" as Diagnostics
 import "ListModelSync.js" as ListModelSync
-import "Memory.js" as Memory
 import "ProjectList.js" as ProjectList
+import "Resources.js" as Resources
 import "Servers.js" as Servers
 import "Sources.js" as Sources
 
 Item {
   id: root
 
-  property var servers: null
-  property int revision: 0
+  property var servers: []
+  property var systemCpu: ({})
   property var systemMemory: ({ totalBytes: -1, availableBytes: -1 })
   property bool panelActive: true
-  property string lanIp: ""
   property string notice: ""
   property bool noticeUrgent: false
   property var failedRestart: null
@@ -37,7 +36,6 @@ Item {
     manual: skippedGroupOverrides.manual === true,
     automatic: skippedGroupOverrides.automatic === undefined ? hasManualSkips : skippedGroupOverrides.automatic
   })
-  property string scanSummary: ""
   property bool scanning: false
   property var firewallRules: []
   property bool firewallBusy: false
@@ -55,6 +53,7 @@ Item {
   property string pendingVimPrefix: ""
   property var snapshot: null
   property var filteredRows: []
+  property var projectEntries: []
   property var entryIndexes: new Map()
   readonly property var emptyRow: Servers.normalizeServer({})
   readonly property int selectedEntryIndex: selectionEntryIndex()
@@ -109,18 +108,15 @@ Item {
   readonly property int panelWidth: Style.space(460)
   property int serverCount: 0
   property int resultCount: 0
-  readonly property var actionOrder: currentServer?.siteLink ? (currentServer.containerId && !currentServer.memoryOnly ? Actions.backendOrder : Actions.siteActionOrder) : Actions.visibleOrder
+  readonly property var actionOrder: Actions.orderFor(currentServer)
   readonly property var currentServer: selectedServer()
   readonly property int projectCount: Object.keys(groups).length
   readonly property real scrollBarGap: Style.space(2)
   readonly property int listHeight: Math.min(serverList.contentHeight, Style.space(450))
   readonly property bool hasDiagnostics: scanError !== "" || warnings.length > 0
   readonly property bool resultsFiltered: hasResultFilter()
-  // Sample the completed model revision. A binding to individual ListModel
-  // roles would rebuild the whole memory bar for every row in the batch.
-  property var memoryStats: Memory.memoryBreakdown([], {})
-  readonly property color otherMemoryColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.32)
-  readonly property color freeMemoryColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.12)
+  property var cpuStats: Resources.cpuBreakdown([], {})
+  property var memoryStats: Resources.memoryBreakdown([], {})
 
   implicitWidth: panelWidth
   implicitHeight: shortcutPage.item ? (shortcutPage.item as Item).implicitHeight : panelLayout.implicitHeight
@@ -165,7 +161,6 @@ Item {
       || (event.key === Qt.Key_Slash && event.modifiers === Qt.ShiftModifier)
   }
 
-  // Also catch help when a tab or another child control owns focus.
   Keys.onPressed: function(event) {
     if (!searchMode && isHelpKey(event)) {
       if (!event.isAutoRepeat) toggleShortcuts()
@@ -199,8 +194,7 @@ Item {
     skippedGroupOverrides = next
   }
 
-  function summarizeMemory() {
-    var stats = Memory.memoryBreakdown(snapshot.resources, systemMemory)
+  function labelProjects(stats) {
     var activeGroups = snapshot.groups
     for (let project of stats.projects) {
       let group = activeGroups[project.key]
@@ -209,24 +203,20 @@ Item {
     return stats
   }
 
-  function colorForSource(key) {
-    var hue = Theme.Color.accent.hslHue
-    return Qt.hsla(((hue < 0 ? 0.48 : hue) + Sources.colorOffset(key)) % 1, 0.52, 0.68, 1)
+  function summarizeResources() {
+    memoryStats = labelProjects(Resources.memoryBreakdown(snapshot.resources, systemMemory))
+    cpuStats = labelProjects(Resources.cpuBreakdown(snapshot.resources, systemCpu))
   }
 
   function colorForServer(server) {
-    return colorForSource(Sources.key(server))
-  }
-
-  function portFilterLabel() {
-    for (let index = 0; index < portFilterOptions.length; index++)
-      if (portFilterOptions[index].value === portFilter)
-        return portFilterOptions[index].label
-    return "All ports"
+    return Sources.colorFor(Sources.key(server), Theme.Color.accent.hslHue)
   }
 
   function rebuildProjectEntries() {
     var entries = ProjectList.entriesFor(filteredRows, groups, groupByProject, projectCollapseState())
+    if (entries.length === projectEntries.length
+        && entries.every((entry, index) => ProjectList.entriesEqual(entry, projectEntries[index]))) return
+    projectEntries = entries
     if (ListModelSync.sync(projectModel, entries, "entryId", ProjectList.entriesEqual)) {
       let indexes = new Map()
       for (let i = 0; i < entries.length; i++) indexes.set(entries[i].entryId, i)
@@ -322,7 +312,7 @@ Item {
     if (index < 0 || index >= projectModel.count) return
     showActionHint = false
     pendingVimPrefix = ""
-    var entry = projectModel.get(index)
+    var entry = projectEntries[index]
     if (entry.projectHeader) selectProject(entry.projectRoot)
     else {
       resetAction()
@@ -374,7 +364,7 @@ Item {
     if (!groupByProject || showDiagnostics || showFirewallRules) return
     var roots = []
     for (let i = 0; i < projectModel.count; i++)
-      if (projectModel.get(i).projectHeader) roots.push(projectModel.get(i).projectRoot)
+      if (projectEntries[i].projectHeader) roots.push(projectEntries[i].projectRoot)
     if (!roots.length) return
     var current = roots.indexOf(selectedProject())
     if (current < 0) current = delta < 0 ? 0 : -1
@@ -391,7 +381,7 @@ Item {
       projectStopSelected = true
     } else {
       if (isProjectCollapsed(selectedProjectRoot)) setProjectCollapsed(selectedProjectRoot, false)
-      if (selectedEntryIndex + 1 < projectModel.count && !projectModel.get(selectedEntryIndex + 1).projectHeader)
+      if (selectedEntryIndex + 1 < projectModel.count && !projectEntries[selectedEntryIndex + 1].projectHeader)
         selectEntry(selectedEntryIndex + 1)
     }
   }
@@ -408,8 +398,6 @@ Item {
   function select(delta) {
     if (!projectModel.count || showDiagnostics || showFirewallRules) return
     selectEntry(Math.max(0, Math.min(projectModel.count - 1, selectedEntryIndex + delta)))
-    normalizeSelectedAction()
-    ensureSelectedVisible()
   }
 
   function actionEnabled(actionIndex, server) {
@@ -491,7 +479,7 @@ Item {
   }
 
   function projectTargetKeys(projectRoot) {
-    return Actions.projectStopTargets(Servers.modelRows(servers), projectRoot).map(Sources.key).sort()
+    return Actions.projectStopTargets(servers, projectRoot).map(Sources.key).sort()
   }
 
   function activateAction(actionIndex, selected) {
@@ -736,20 +724,13 @@ Item {
       activateAction(action, selectedServer())
       event.accepted = true
     } else if (!searchMode && alternate && event.key === Qt.Key_R) {
-      let restart = selectedServer()
-      if (actionEnabled(Actions.ACTIONS.restart, restart)) restartRequested(restart)
+      activateAction(Actions.ACTIONS.restart, selectedServer())
       event.accepted = true
     } else if (!searchMode && (event.key === Qt.Key_Delete || (control && event.key === Qt.Key_K && query === ""))) {
-      let stopped = selectedServer()
-      if (stopped) requestStop(stopped, stopped.serverId === forceStopServerId && stopped.source !== "docker")
+      activateAction(Actions.ACTIONS.stop, selectedServer())
       event.accepted = true
     } else if (control && event.key === Qt.Key_C && searchField && !searchField.selectedText) {
-      let copied = selectedServer()
-      let shareOverLan = (event.modifiers & Qt.ShiftModifier) !== 0
-      if (actionEnabled(shareOverLan ? Actions.ACTIONS.copyLan : Actions.ACTIONS.copyLocal, copied)) {
-        if (shareOverLan) copyLanRequested(copied)
-        else copyRequested(copied)
-      }
+      activateAction(shift ? Actions.ACTIONS.copyLan : Actions.ACTIONS.copyLocal, selectedServer())
       event.accepted = true
     }
   }
@@ -760,13 +741,13 @@ Item {
       return
     }
     snapshot = Servers.panelSnapshot(servers)
-    memoryStats = summarizeMemory()
+    summarizeResources()
     Qt.callLater(rebuildFilteredModel)
   }
 
-  onRevisionChanged: updateServerViews()
   onServersChanged: updateServerViews()
-  onSystemMemoryChanged: if (panelActive && snapshot) memoryStats = summarizeMemory()
+  onSystemMemoryChanged: if (panelActive && snapshot) memoryStats = labelProjects(Resources.memoryBreakdown(snapshot.resources, systemMemory))
+  onSystemCpuChanged: if (panelActive && snapshot) cpuStats = labelProjects(Resources.cpuBreakdown(snapshot.resources, systemCpu))
   onPanelActiveChanged: {
     resetAction()
     pendingVimPrefix = ""
@@ -774,7 +755,7 @@ Item {
     if (panelActive) {
       if (!snapshot) updateServerViews()
       else {
-        memoryStats = summarizeMemory()
+        summarizeResources()
         Qt.callLater(rebuildFilteredModel)
       }
     } else {
@@ -911,193 +892,14 @@ Item {
       }
     }
 
-    BorderSurface {
-      id: memoryOverview
-      objectName: "memoryOverview"
+    ResourceOverview {
       visible: !root.showFirewallRules && !root.showDiagnostics
       Layout.fillWidth: true
-      Layout.preferredHeight: memoryLayout.implicitHeight + Style.space(16)
-      color: Style.controlFill(false, false, root.foreground, Theme.Color.accent)
-      borderSpec: Border.controlSpec("normal", root.foreground, Theme.Color.accent)
-      radius: Style.cornerRadius
-
-      ColumnLayout {
-        id: memoryLayout
-        anchors.fill: parent
-        anchors.margins: Style.space(8)
-        spacing: Style.space(6)
-
-        RowLayout {
-          Layout.fillWidth: true
-          spacing: Style.space(6)
-          InlineIcon {
-            Layout.preferredWidth: Style.space(14)
-            label: serversMemoryLabel
-            text: "\uf233"
-            color: root.dim
-            paintedSize: Style.space(12)
-          }
-          Text {
-            id: serversMemoryLabel
-            text: "Servers"
-            color: root.dim
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-          }
-          Text {
-            objectName: "trackedMemory"
-            text: root.memoryStats.measured ? Memory.formatMemory(root.memoryStats.serverBytes) : "—"
-            color: root.foreground
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-          }
-          Item { Layout.fillWidth: true }
-          InlineIcon {
-            Layout.preferredWidth: Style.space(14)
-            label: systemMemoryLabel
-            text: "\uf108"
-            color: root.dim
-            paintedSize: Style.space(12)
-          }
-          Text {
-            id: systemMemoryLabel
-            text: "System"
-            color: root.dim
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-          }
-          Text {
-            objectName: "totalMemory"
-            text: Memory.formatMemory(root.memoryStats.totalBytes)
-            color: root.foreground
-            font.family: Style.font.family
-            font.pixelSize: Style.font.body
-            Accessible.name: "Total system RAM: " + text
-          }
-        }
-
-        Rectangle {
-          id: memoryBar
-          objectName: "memoryBar"
-          Layout.fillWidth: true
-          Layout.preferredHeight: Style.space(9)
-          radius: height / 2
-          color: root.memoryStats.totalBytes > 0 ? "transparent" : root.freeMemoryColor
-          border.width: Math.max(1, Style.spacing.hairline)
-          border.color: root.dim
-          readonly property int hoveredSegment: {
-            if (!root.panelActive || !visible || width <= 0) return -1
-            if (!barHover.hovered) return -1
-            var fraction = barHover.point.position.x / width
-            var end = 0
-            for (let index = 0; index < memoryCanvas.segments.length; index++) {
-              end += memoryCanvas.segments[index].fraction
-              if (fraction < end) return index
-            }
-            return -1
-          }
-          HoverHandler { id: barHover }
-
-          Canvas {
-            id: memoryCanvas
-            anchors.fill: parent
-            anchors.margins: memoryBar.border.width
-            antialiasing: true
-            property var segments: {
-              var stats = root.memoryStats
-              var parts = stats.projects.map(function(project) {
-                return { fraction: stats.totalBytes > 0 ? project.barBytes / stats.totalBytes : 0,
-                  color: root.colorForSource(project.key) }
-              })
-              parts.push({ fraction: stats.totalBytes > 0 ? stats.otherBytes / stats.totalBytes : 0,
-                color: root.otherMemoryColor })
-              parts.push({ fraction: stats.totalBytes > 0 ? stats.availableBytes / stats.totalBytes : 0,
-                color: "transparent" })
-              return parts
-            }
-            property int hoveredSegment: memoryBar.hoveredSegment
-            onHoveredSegmentChanged: requestPaint()
-            onSegmentsChanged: requestPaint()
-            onWidthChanged: requestPaint()
-            onHeightChanged: requestPaint()
-            onPaint: {
-              var context = getContext("2d")
-              context.clearRect(0, 0, width, height)
-              if (width <= 0 || height <= 0) return
-              var radius = Math.min(width, height) / 2
-              context.save()
-              context.beginPath()
-              context.moveTo(radius, 0)
-              context.lineTo(width - radius, 0)
-              context.arc(width - radius, radius, radius, -Math.PI / 2, Math.PI / 2)
-              context.lineTo(radius, height)
-              context.arc(radius, radius, radius, Math.PI / 2, Math.PI * 1.5)
-              context.closePath()
-              context.clip()
-              var offset = 0
-              for (let index = 0; index < segments.length; index++) {
-                let segmentWidth = width * segments[index].fraction
-                context.globalAlpha = hoveredSegment < 0 || hoveredSegment === index ? 1 : 0.25
-                context.fillStyle = String(hoveredSegment === index && index === segments.length - 1
-                  ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.3)
-                  : root.freeMemoryColor)
-                context.fillRect(offset, 0, segmentWidth, height)
-                context.fillStyle = String(segments[index].color)
-                context.fillRect(offset, 0, segmentWidth, height)
-                offset += segmentWidth
-              }
-              context.restore()
-            }
-          }
-
-          Row {
-            anchors.fill: parent
-            Repeater {
-              // Keep hover targets alive when only the RAM samples change.
-              model: root.memoryStats.projects.length
-              Rectangle {
-                id: projectSegment
-                required property int index
-                readonly property var modelData: root.memoryStats.projects[index] || { label: "", bytes: 0, barBytes: 0 }
-                objectName: "memorySegment"
-                width: root.memoryStats.totalBytes > 0
-                  ? memoryBar.width * modelData.barBytes / root.memoryStats.totalBytes : 0
-                height: memoryBar.height
-                color: "transparent"
-                HoverHandler { id: segmentHover }
-                PanelToolTip {
-                  visible: segmentHover.hovered
-                  text: projectSegment.modelData.label + " · " + Memory.formatMemory(projectSegment.modelData.bytes)
-                }
-              }
-            }
-            Rectangle {
-              objectName: "otherMemorySegment"
-              width: root.memoryStats.totalBytes > 0
-                ? memoryBar.width * root.memoryStats.otherBytes / root.memoryStats.totalBytes : 0
-              height: memoryBar.height
-              color: "transparent"
-              HoverHandler { id: otherHover }
-              PanelToolTip {
-                visible: otherHover.hovered
-                text: "Other apps and system · " + Memory.formatMemory(root.memoryStats.otherBytes)
-              }
-            }
-            Rectangle {
-              objectName: "freeMemorySegment"
-              width: root.memoryStats.totalBytes > 0
-                ? memoryBar.width * root.memoryStats.availableBytes / root.memoryStats.totalBytes : 0
-              height: memoryBar.height
-              color: "transparent"
-              HoverHandler { id: freeHover }
-              PanelToolTip {
-                visible: freeHover.hovered
-                text: "Free / available · " + Memory.formatMemory(root.memoryStats.availableBytes)
-              }
-            }
-          }
-        }
-      }
+      compact: root.height < Style.space(340)
+      panelActive: root.panelActive
+      foreground: root.foreground
+      cpuStats: root.cpuStats
+      memoryStats: root.memoryStats
     }
 
     RowLayout {
@@ -1302,8 +1104,9 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
         interactive: contentHeight > height
-        currentIndex: root.selectedEntryIndex
-        highlightFollowsCurrentItem: false
+        // The panel handles selection and scrolling. Tracking a second cursor
+        // forces offscreen delegates to be created during rapid navigation.
+        currentIndex: -1
         reuseItems: true
 
         ScrollBar.vertical: ListScrollBar {
@@ -1318,10 +1121,10 @@ Item {
 
         delegate: Loader {
           id: entryDelegate
-          required property int index
           required property var model
           readonly property int serverIndex: model.serverIndex
-          readonly property bool selected: index === root.selectedEntryIndex
+          readonly property bool selected: model.projectHeader
+            ? root.selectedProjectRoot === model.projectRoot : serverIndex === root.selectedIndex
           readonly property var serverData: root.filteredRows[serverIndex] || root.emptyRow
           width: serverList.width
           height: item ? (item as Item).implicitHeight : 0
@@ -1379,9 +1182,9 @@ Item {
           textFormat: Text.PlainText
           width: parent.width
           text: root.query
-            ? "No projects match “" + root.query + "” in " + root.portFilterLabel().toLowerCase()
+            ? "No projects match “" + root.query + "” in " + portFilterDropdown.selection.label.toLowerCase()
             : (root.portFilter !== "all"
-              ? "No servers match “" + root.portFilterLabel() + "”"
+              ? "No servers match “" + portFilterDropdown.selection.label + "”"
               : (root.scanning ? "Looking for development servers…" : "No development servers found"))
           color: root.foreground
           opacity: 0.75
@@ -1406,6 +1209,7 @@ Item {
 
     ServerActions {
       id: serverActions
+      actionOrder: root.actionOrder
       visible: !root.showFirewallRules && !root.showDiagnostics && root.resultCount > 0
       Layout.fillWidth: true
       server: root.currentServer

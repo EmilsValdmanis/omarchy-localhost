@@ -4,13 +4,14 @@ import qs.Commons as Theme
 
 Canvas {
   id: root
-  objectName: "memorySparkline"
+  property real minimumPeak: 0
   property var samples: []
   property color lineColor: Theme.Color.accent
 
   implicitWidth: Style.space(48)
   implicitHeight: Style.space(20)
   antialiasing: true
+  onMinimumPeakChanged: requestPaint()
   onSamplesChanged: requestPaint()
   onLineColorChanged: requestPaint()
   onWidthChanged: requestPaint()
@@ -21,8 +22,8 @@ Canvas {
     context.clearRect(0, 0, width, height)
     if (!samples || !samples.length || width < 4 || height < 4) return
 
-    var low = Math.min.apply(null, samples)
-    var high = Math.max.apply(null, samples)
+    var low = minimumPeak > 0 ? 0 : Math.min.apply(null, samples)
+    var high = Math.max(minimumPeak, Math.max.apply(null, samples))
     var span = high - low
     var inset = 3
     context.beginPath()

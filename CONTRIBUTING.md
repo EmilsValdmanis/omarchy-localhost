@@ -29,10 +29,10 @@ The UI suite sends native wheel and keyboard events, checks scrolling after
 model changes, verifies small popups and font scaling, tests QR pixels and
 process cancellation, grouping and shared actions, and discovers/stops a
 disposable process with two loopback HTTP listeners. It also verifies local/LAN
-copy shortcuts, collapsible project and skip groups, RAM hover details, stable
-colors, independent Docker latency, and RAM sampling history. Docker is stubbed
-in the isolated runner;
-tests do not connect to your Docker daemon. Model and helper tests
+copy shortcuts, collapsible project and skip groups, CPU and RAM hover details,
+stable colors, independent Docker latency, and resource sampling history.
+The isolated runner stubs Docker so tests never connect to your daemon.
+Model and helper tests
 cover framework arguments, port selection, repository/workspace metadata, and
 bounded restart logs after the action helper has exited.
 Only that fixture's verified PID is stopped. Screenshots and logs go to
@@ -63,7 +63,9 @@ Run `python3 tests/benchmark_panel.py` to time the panel in offscreen
 Quickshell with 16 and 96 simulated servers. The larger fixture includes
 eight proxies with three sites each. To compare with an earlier copy of
 the plugin, pass `--baseline /path/to/older/plugin --runs 7`. The directory
-must contain the earlier `qml/` tree.
+must contain the earlier `qml/` tree. Include that version’s
+`tests/qml/benchmark.qml` when comparing across changes to the panel’s
+input format. The runner uses each version’s fixture when available.
 
 The benchmark alternates build order, warms each operation, and reports
 the median of the per-run averages in milliseconds. It measures synchronous

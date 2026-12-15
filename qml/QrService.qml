@@ -10,7 +10,6 @@ Item {
   property bool loading: false
   property bool pendingGenerate: false
   property string projectName: "Localhost"
-  property string framework: "Development server"
   property string url: ""
   property string error: ""
   property int qrSize: 0
@@ -22,7 +21,6 @@ Item {
     var payload = {}
     try { payload = JSON.parse(payloadJson || "{}") || {} } catch (exception) {}
     projectName = String(payload.name || "Localhost")
-    framework = String(payload.framework || "Development server")
     url = String(payload.url || "")
     opened = true
     if (url === "") {

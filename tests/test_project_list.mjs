@@ -11,7 +11,7 @@ const servers = [
   { serverId: "b", projectRoot: "/work/atlas", port: 3001 },
   { serverId: "c", projectRoot: "/other/atlas", port: 4000 },
 ].map(Servers.normalizeServer).sort((a, b) => Servers.compareServers(a, b, true))
-const groups = Servers.projectGroups(servers)
+const groups = Servers.panelSnapshot(servers).groups
 
 test("folding keeps distinct project headers and original server indices", () => {
   const entries = plain(ProjectList.entriesFor(servers, groups, true, { "/other/atlas": true }))
@@ -28,7 +28,7 @@ test("folding keeps distinct project headers and original server indices", () =>
 
 test("flat lists expose every server regardless of folds", () => {
   const entries = plain(ProjectList.entriesFor(servers, groups, false, { "/work/atlas": true }))
-  assert.deepEqual(entries.map(entry => entry.serverId), servers.map(server => server.serverId))
+  assert.deepEqual(entries.map(entry => entry.entryId), servers.map(server => "server:" + server.serverId))
   assert.ok(entries.every((entry, index) => !entry.projectHeader && entry.serverIndex === index))
 })
 
@@ -54,7 +54,7 @@ test("entry synchronization handles discovery churn and grouping changes", () =>
   for (let tick = 0; tick < 30; tick++) {
     const rows = servers.filter((_, index) => (index + tick) % 3 !== 0)
     if (tick % 2) rows.reverse()
-    const entries = ProjectList.entriesFor(rows, Servers.projectGroups(rows), tick % 2 === 0,
+    const entries = ProjectList.entriesFor(rows, Servers.panelSnapshot(rows).groups, tick % 2 === 0,
       { "/work/atlas": tick % 4 === 0 })
     ListModelSync.sync(model, entries, "entryId", ProjectList.entriesEqual)
     assert.deepEqual(model.rows, plain(entries))
@@ -70,12 +70,12 @@ test("site link entries mark only the last consecutive site under a proxy", () =
     { serverId: "proxy:site:www.localhost", projectRoot: "/work/stack", port: 80, siteLink: true },
     { serverId: "api", projectRoot: "/work/stack", port: 3000 },
   ].map(Servers.normalizeServer)
-  const entries = plain(ProjectList.entriesFor(rows, Servers.projectGroups(rows), true, {}))
-  assert.deepEqual(entries.map(entry => [entry.entryId, entry.siteLink, entry.lastSite]), [
-    ["project:/work/stack", false, false],
-    ["server:proxy", false, false],
-    ["server:proxy:site:cms.localhost", true, false],
-    ["server:proxy:site:www.localhost", true, true],
-    ["server:api", false, false],
+  const entries = plain(ProjectList.entriesFor(rows, Servers.panelSnapshot(rows).groups, true, {}))
+  assert.deepEqual(entries.map(entry => [entry.entryId, entry.lastSite]), [
+    ["project:/work/stack", false],
+    ["server:proxy", false],
+    ["server:proxy:site:cms.localhost", false],
+    ["server:proxy:site:www.localhost", true],
+    ["server:api", false],
   ])
 })

@@ -106,11 +106,9 @@ function parseProcessPayload(raw, currentUid) {
       if (!command || !cwd) continue
       processes[String(pid)] = {
         pid: pid,
-        uid: uid,
         command: command,
         cwd: cwd,
         cwdDeleted: row.cwdDeleted === true,
-        executable: String(row.executable || ""),
         startTime: startTime,
         restartAvailable: row.restartAvailable === true,
         restartReason: String(row.restartReason || ""),
@@ -141,9 +139,8 @@ function probePlan(contexts, cache, now, bypassCache) {
   return { schemes: schemes, pending: pending, cache: activeCache }
 }
 
-function declaredPorts(command) {
+function declaredPorts(tokens) {
   var ports = []
-  var tokens = Frameworks.commandTokens(command)
   for (var i = 0; i < tokens.length; i++) {
     var token = tokens[i]
     var match = token.match(/^(?:-p|--port|--listen-port|--server\.port|--bind|--listen|-b|-S)(?:=(.*))?$/)
@@ -162,9 +159,8 @@ function addPort(ports, rawPort) {
     ports.push(port)
 }
 
-function inspectorPorts(command) {
+function inspectorPorts(tokens) {
   var ports = []
-  var tokens = Frameworks.commandTokens(command)
   for (var i = 0; i < tokens.length; i++) {
     var match = tokens[i].match(/^--inspect(?:-brk|-wait|-port)?(?:=(.*))?$/)
     if (!match) continue
@@ -185,10 +181,10 @@ function listenerPortsByPid(listeners) {
   return ports
 }
 
-function frameworkHelperReason(listener, process, framework, siblingPorts) {
+function frameworkHelperReason(listener, process, info, siblingPorts) {
   var ports = siblingPorts || []
   if (ports.length < 2) return ""
-  var declared = declaredPorts(process.command)
+  var declared = info.declared
   if (declared.indexOf(listener.port) !== -1) return ""
   var dependencies = process.project && Array.isArray(process.project.dependencies) ? process.project.dependencies : []
   if (listener.port === 4206 && dependencies.indexOf("@tanstack/devtools-vite") !== -1
@@ -198,14 +194,14 @@ function frameworkHelperReason(listener, process, framework, siblingPorts) {
   // Functions hosts expose an additional loopback endpoint for their workers.
   // Require the same host's configured (or default) app port to be listening.
   var appPorts = declared.length ? declared : [7071]
-  if (framework.id === "azure" && appPorts.indexOf(listener.port) === -1
+  if (info.framework.id === "azure" && appPorts.indexOf(listener.port) === -1
       && listener.addresses && listener.addresses.length && listener.addresses.every(Network.isLoopback)
       && ports.some(function(port) { return appPorts.indexOf(port) !== -1 }))
     return Diagnostics.REASONS.worker
   return ""
 }
 
-function candidateRejectionReason(listener, process, framework, ignoredPorts, alwaysIncludePorts, siblingPorts) {
+function candidateRejectionReason(listener, process, info, ignoredPorts, alwaysIncludePorts, siblingPorts) {
   var ignored = ignoredPorts || {}
   var alwaysInclude = alwaysIncludePorts || {}
   if (!process || !process.command) return Diagnostics.REASONS.metadataUnavailable
@@ -217,20 +213,20 @@ function candidateRejectionReason(listener, process, framework, ignoredPorts, al
   if (RUNTIME_HELPER_PATTERN.test(String(process.command || ""))) return Diagnostics.REASONS.runtimeHelper
   if (NON_HTTP_CONTAINER_PORTS[listener.port]) return Diagnostics.REASONS.nonHttp
   if (/(?:^|[ /])(?:nodejsWorker|tsserver|typingsInstaller)\.js(?:[ \'"]|$)/i.test(process.command)) return Diagnostics.REASONS.runtimeHelper
-  if (inspectorPorts(process.command).indexOf(listener.port) !== -1) return Diagnostics.REASONS.debugger
-  var helperReason = frameworkHelperReason(listener, process, framework, siblingPorts)
+  if (info.debuggers.indexOf(listener.port) !== -1) return Diagnostics.REASONS.debugger
+  var helperReason = frameworkHelperReason(listener, process, info, siblingPorts)
   if (helperReason) return helperReason
   if (process.cwdDeleted) return ""
-  if (framework.id !== "server") return ""
+  if (info.framework.id !== "server") return ""
   if (DEV_COMMAND_PATTERN.test(process.command)) return ""
-  if (Ports.COMMON_DEV_PORTS[listener.port] || declaredPorts(process.command).indexOf(listener.port) !== -1) return ""
+  if (Ports.COMMON_DEV_PORTS[listener.port] || info.declared.indexOf(listener.port) !== -1) return ""
   return Diagnostics.REASONS.unrecognized
 }
 
 function classifyListeners(listeners, processCache, ignoredPorts, alwaysIncludePorts, previousServers) {
   var contexts = []
   var diagnostics = []
-  var frameworks = {}
+  var byPid = {}
   var portsByPid = listenerPortsByPid(listeners)
   // A deleted directory can no longer supply package metadata or service identity.
   // Keep the last observation only while the same process owns the same cwd.
@@ -246,16 +242,18 @@ function classifyListeners(listeners, processCache, ignoredPorts, alwaysIncludeP
   for (var index = 0; index < listeners.length; index++) {
     var listener = listeners[index]
     var process = processCache[String(listener.pid)]
-    var framework = frameworks[listener.pid]
-    if (!framework && process) {
-      framework = Frameworks.frameworkFor(process.command, process.project, process.argv)
-      frameworks[listener.pid] = framework
+    var info = byPid[listener.pid]
+    if (!info && process) {
+      let args = process.argv?.length ? process.argv : Frameworks.commandTokens(process.command)
+      info = { framework: Frameworks.frameworkFor(process.command, process.project, args),
+        declared: declaredPorts(args), debuggers: inspectorPorts(args) }
+      byPid[listener.pid] = info
     }
     var reason = !process || !process.cwd ? Diagnostics.REASONS.metadataUnavailable
-      : candidateRejectionReason(listener, process, framework, ignoredPorts, alwaysIncludePorts, portsByPid[listener.pid])
+      : candidateRejectionReason(listener, process, info, ignoredPorts, alwaysIncludePorts, portsByPid[listener.pid])
     if (reason) diagnostics.push({ port: listener.port,
       process: String(listener.process || (process && process.command) || "unknown"), reason: reason })
-    else contexts.push({ listener: listener, process: process, framework: framework })
+    else contexts.push({ listener: listener, process: process, framework: info.framework })
   }
   contexts.sort(function(a, b) { return a.listener.port - b.listener.port || a.listener.pid - b.listener.pid })
   return { contexts: contexts, diagnostics: diagnostics }
@@ -329,8 +327,7 @@ function classifyDockerPorts(raw, ignoredPorts, alwaysIncludePorts) {
   }
 
   mappingsToExpand.sort(function(a, b) { return (a.lastPort - a.port) - (b.lastPort - b.port) })
-  var explicitPorts = Object.keys(alwaysInclude).filter(function(port) { return alwaysInclude[port] })
-    .map(Number).filter(function(port) { return Number.isInteger(port) && port >= 1 && port <= 65535 })
+  var explicitPorts
   for (var mappingIndex = 0; mappingIndex < mappingsToExpand.length; mappingIndex++) {
     var mapping = mappingsToExpand[mappingIndex]
     var grouped = mapping.entry.grouped
@@ -361,9 +358,15 @@ function classifyDockerPorts(raw, ignoredPorts, alwaysIncludePorts) {
       }
       if (grouped[hostPort].indexOf(mapping.address) === -1) grouped[hostPort].push(mapping.address)
     }
-    for (var explicitIndex = 0; explicitIndex < explicitPorts.length; explicitIndex++) {
-      var explicitPort = explicitPorts[explicitIndex]
-      if (explicitPort >= mapping.port && explicitPort <= mapping.lastPort) addMappedPort(explicitPort)
+    // Explicit ports take priority only when the mapping may exceed a limit.
+    var size = mapping.lastPort - mapping.port + 1
+    if (size > 1 && (size > MAX_DOCKER_RANGE_PORTS || size > MAX_DOCKER_PORTS - count)) {
+      if (!explicitPorts) explicitPorts = Object.keys(alwaysInclude).filter(function(port) {
+        return alwaysInclude[port] && Number.isInteger(Number(port))
+      }).map(Number)
+      for (var explicitPort of explicitPorts) {
+        if (explicitPort >= mapping.port && explicitPort <= mapping.lastPort) addMappedPort(explicitPort)
+      }
     }
     var hostPort = mapping.port
     for (; hostPort <= mapping.lastPort && selectedCount < MAX_DOCKER_RANGE_PORTS; hostPort++)
@@ -402,7 +405,6 @@ function classifyDockerPorts(raw, ignoredPorts, alwaysIncludePorts) {
         },
         process: {
           pid: 0,
-          uid: -1,
           command: [entry.image, entry.project, entry.service, entry.containerName].join(" "),
           cwd: entry.cwd
         },
@@ -505,7 +507,7 @@ function serverFromContext(context, scheme, lanRoute, lanInterfaces) {
     source: String(context.source || "process"),
     containerId: String(context.containerId || ""),
     dependencyStates: context.dependencyStates || "",
-    sitesJson: JSON.stringify(context.sites || []),
+    sites: context.sites || [],
     serviceKey: context.serviceKey || process.serviceKey || "",
     serviceName: context.displayName || (process.serviceEntry
       ? Paths.basename(process.cwd) + " / " + process.serviceEntry : ""),
@@ -519,7 +521,6 @@ function serverFromContext(context, scheme, lanRoute, lanInterfaces) {
     probeTarget: context.probeTarget || "/",
     localUrl: scheme ? scheme + "://" + Network.urlHost(localHost) + ":" + listener.port : "",
     lanUrl: lanAvailable ? scheme + "://" + Network.urlHost(lanHost) + ":" + listener.port : "",
-    lanHost: lanHost,
     lanInterface: String(route.interfaceName || ""),
     lanSubnet: String(route.subnet || ""),
     lanAvailable: lanAvailable,

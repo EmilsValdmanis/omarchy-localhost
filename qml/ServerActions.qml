@@ -9,6 +9,7 @@ import "Actions.js" as Actions
 RowLayout {
   id: root
   property var server: null
+  required property var actionOrder
   property int selectedActionIndex: 0
   property bool keyboardHints: false
   property bool forceStopAvailable: false
@@ -37,10 +38,11 @@ RowLayout {
   }
 
   Repeater {
-    model: root.server?.siteLink ? Actions.siteActions : Actions.primary
+    model: Actions.primary
     ToolbarAction {
       required property var modelData
       actionIndex: modelData.action
+      visible: root.actionOrder.includes(actionIndex)
       text: modelData.label
       icon: modelData.icon
       foreground: root.foreground
@@ -56,10 +58,11 @@ RowLayout {
   Item { Layout.fillWidth: true }
 
   Repeater {
-    model: root.server?.siteLink ? (root.server.containerId && !root.server.memoryOnly ? Actions.backendActions : []) : Actions.secondary
+    model: Actions.secondary
     ToolbarAction {
       required property var modelData
       actionIndex: modelData.action
+      visible: root.actionOrder.includes(actionIndex)
       icon: actionIndex === Actions.ACTIONS.stop && root.forceStopAvailable ? "\uf714" : modelData.icon
       hint: root.hint(actionIndex, actionIndex === Actions.ACTIONS.stop && root.forceStopAvailable
         ? "Force stop server" : modelData.tip)

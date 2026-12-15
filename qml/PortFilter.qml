@@ -18,7 +18,7 @@ Item {
   implicitWidth: Style.space(140)
 
   function close() { popup.close() }
-  function currentOption() {
+  readonly property var selection: {
     for (let i = 0; i < options.length; i++)
       if (options[i].value === value) return options[i]
     return { label: value, icon: "" }
@@ -33,8 +33,8 @@ Item {
     id: trigger
     objectName: "portFilterTrigger"
     anchors.fill: parent
-    text: root.currentOption().label
-    iconText: root.currentOption().icon
+    text: root.selection.label
+    iconText: root.selection.icon
     foreground: root.foreground
     bordered: true
     focusable: true

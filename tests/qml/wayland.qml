@@ -72,9 +72,7 @@ ShellRoot {
       routed = routed && widget.ipcPanel(themeBar, "DP-1") === second
       console.log("LOCALHOST_PANEL_ROUTING", routed ? "PASS" : "FAIL")
       if (passed) {
-        service.servers.clear()
-        for (var index = 0; index < 12; index++)
-          service.servers.append({ serverId: "theme-test-" + index })
+        service.catalog = Array.from({ length: 12 }, (_, index) => ({ serverId: "theme-test-" + index }))
         var expected = widget.glyph + " 12"
         var label = shell.findText(button, expected)
         passed = widget.serverCount === 12 && button.text === expected && label !== null

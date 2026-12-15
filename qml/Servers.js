@@ -1,7 +1,6 @@
 .import "Paths.js" as Paths
 .import "Sources.js" as Sources
-.import "ListModelSync.js" as ListModelSync
-.import "Memory.js" as Memory
+.import "Resources.js" as Resources
 .import "Ports.js" as Ports
 
 function matchesServerFilter(server, filterId) {
@@ -15,10 +14,6 @@ function matchesServerFilter(server, filterId) {
 
 function normalizeServer(server) {
   var source = server || {}
-  return serverFields(source, JSON.stringify(Memory.parseMemoryHistory(source.memoryHistoryJson || source.memoryHistory)))
-}
-
-function serverFields(source, historyJson) {
   return {
     serverId: String(source.serverId || source.id || ""),
     name: String(source.name || "Development server"),
@@ -29,7 +24,7 @@ function serverFields(source, historyJson) {
     source: String(source.source || "process"),
     containerId: String(source.containerId || ""),
     dependencyStates: String(source.dependencyStates || ""),
-    sitesJson: String(source.sitesJson || "[]"),
+    sites: source.sites || [],
     memoryOnly: source.memoryOnly === true,
     siteLink: source.siteLink === true,
     serviceKey: String(source.serviceKey || ""),
@@ -40,7 +35,6 @@ function serverFields(source, historyJson) {
     localUrl: String(source.localUrl || ""),
     probeTarget: String(source.probeTarget || "/"),
     lanUrl: String(source.lanUrl || ""),
-    lanHost: String(source.lanHost || ""),
     lanInterface: String(source.lanInterface || ""),
     lanSubnet: String(source.lanSubnet || ""),
     lanAvailable: source.lanAvailable === true,
@@ -51,17 +45,15 @@ function serverFields(source, historyJson) {
     projectPath: String(source.projectPath || ""),
     gitBranch: String(source.gitBranch || ""),
     gitCommonDir: String(source.gitCommonDir || ""),
-    memoryBytes: Memory.validMemory(source.memoryBytes),
-    memoryHistoryJson: historyJson
+    memoryBytes: Resources.validMemory(source.memoryBytes),
+    memoryHistory: source.memoryHistory || [],
+    cpuPercent: Resources.validCpu(source.cpuPercent),
+    cpuHistory: source.cpuHistory || []
   }
 }
 
 function siteRows(server) {
-  if (!server.sitesJson || server.sitesJson === "[]") return []
-  var sites
-  try { sites = JSON.parse(server.sitesJson) } catch (exception) { return [] }
-  if (!Array.isArray(sites)) return []
-  return sites.map(function(site) {
+  return (server.sites || []).map(function(site) {
     return {
       serverId: server.serverId + ":site:" + site.host,
       siteLink: true,
@@ -74,18 +66,14 @@ function siteRows(server) {
       backendInProject: !site.backend?.memoryOnly && site.backend?.sameProject === true,
       memoryBytes: site.memoryBytes,
       memoryHistory: site.memoryHistory,
+      cpuPercent: site.cpuPercent,
+      cpuHistory: site.cpuHistory,
       source: server.source,
       projectRoot: server.projectRoot,
       port: server.port,
       localUrl: site.url
     }
   })
-}
-
-function modelRows(model) {
-  var rows = []
-  if (model) for (var index = 0; index < model.count; index++) rows.push(model.get(index))
-  return rows
 }
 
 function targets(rows, projectOnly) {
@@ -99,35 +87,34 @@ function targets(rows, projectOnly) {
 }
 
 function countRows(rows) {
-  var containers = new Set(rows.filter(function(row) { return !row.siteLink }).map(function(row) { return row.containerId }))
+  var containers = new Set()
   var count = 0
   for (var row of rows) {
-    if (!row.siteLink) count++
-    else if (row.containerId && !containers.has(row.containerId)) {
-      containers.add(row.containerId)
+    if (row.siteLink) continue
+    count++
+    if (row.containerId) containers.add(row.containerId)
+  }
+  if (count === rows.length) return count
+  for (var site of rows) {
+    if (site.siteLink && site.containerId && !containers.has(site.containerId)) {
+      containers.add(site.containerId)
       count++
     }
   }
   return count
 }
 
-function serversEqual(left, right) {
-  return Object.keys(right).every(function(key) { return left[key] === right[key] })
-}
-
-function syncServerModel(model, servers) {
-  return ListModelSync.sync(model, servers.map(normalizeServer), "serverId", serversEqual)
+function withResources(server, samples) {
+  var row = Object.assign({}, server, samples[Sources.key(server)]?.metrics)
+  if (server.sites.length) row.sites = server.sites.map(function(site) {
+    if (!site.backend) return site
+    return Object.assign({}, site, samples["docker:" + site.backend.containerId]?.metrics)
+  })
+  return row
 }
 
 function searchTerms(query) {
   return query.toLowerCase().match(/\S+/g) || []
-}
-
-function matchesSearch(server, query, filterId) {
-  if (!matchesServerFilter(server, filterId)) return false
-  var terms = Array.isArray(query) ? query : searchTerms(query || "")
-  if (!terms.length) return true
-  return matchesTerms(searchText(server), terms)
 }
 
 function searchText(server) {
@@ -145,16 +132,12 @@ function matchesTerms(text, terms) {
 }
 
 function compareServers(left, right, grouped) {
-  if (grouped) {
+  if (grouped && left.projectRoot !== right.projectRoot) {
     var group = Paths.basename(left.projectRoot).localeCompare(Paths.basename(right.projectRoot))
       || left.projectRoot.localeCompare(right.projectRoot)
     if (group) return group
   }
   return left.port - right.port || left.name.localeCompare(right.name) || left.serverId.localeCompare(right.serverId)
-}
-
-function projectGroups(servers, activeServers) {
-  return groupsFor(servers, projectContext(targets(activeServers || servers, true)))
 }
 
 function projectContext(projectTargets) {
@@ -193,11 +176,7 @@ function groupsFor(servers, context) {
   return groups
 }
 
-// ListModel.get() objects are live and can be invalidated by the next scan.
-// Copy the normalized roles once per published revision, outside QML bindings.
-function panelSnapshot(model) {
-  // syncServerModel already bounded and serialized each history.
-  var servers = modelRows(model).map(function(row) { return serverFields(row, row.memoryHistoryJson) })
+function panelSnapshot(servers) {
   var resources = servers.slice()
   var projectTargets = servers.slice()
   var entries = servers.map(function(server) {
@@ -212,7 +191,7 @@ function panelSnapshot(model) {
   })
   var context = projectContext(projectTargets)
   return { entries: entries, resources: resources, context: context,
-    groups: groupsFor(servers, context), count: countRows(resources) }
+    groups: groupsFor(resources, context), count: countRows(resources) }
 }
 
 function filterPanel(snapshot, query, filterId, grouped) {
@@ -236,6 +215,7 @@ function filterPanel(snapshot, query, filterId, grouped) {
     // A non-matching proxy is context for its children, never the default target.
     if (firstMatch < 0 && rows.length > start) firstMatch = matches ? start : start + 1
   }
-  return { rows: rows, firstMatch: firstMatch, groups: groupsFor(rows, snapshot.context),
-    count: countRows(rows) }
+  var all = !terms.length && filterId === "all"
+  return { rows: rows, firstMatch: firstMatch, groups: all ? snapshot.groups : groupsFor(rows, snapshot.context),
+    count: all ? snapshot.count : countRows(rows) }
 }

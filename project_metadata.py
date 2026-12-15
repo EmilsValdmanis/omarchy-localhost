@@ -90,6 +90,8 @@ class ProjectInspector:
         return self.directories[parent]
 
     def inspect(self, cwd: str) -> dict:
+        if cwd in self.projects:
+            return self.projects[cwd]
         if not cwd or not Path(cwd).is_absolute():
             return {}
         try:

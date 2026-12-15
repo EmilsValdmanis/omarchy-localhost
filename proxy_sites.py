@@ -16,7 +16,7 @@ TRAEFIK_ROUTER_RULE_RE = re.compile(r"traefik\.http\.routers\.[^.]+\.rule")
 TRAEFIK_HOST_RE = re.compile(r"""Host\(\s*([`"])([\w.-]+)\1\s*\)""")
 APACHE_SINGLE_VHOST_RE = re.compile(r"^\S+:([0-9]+)\s+(\S+)\s+\(", re.MULTILINE)
 CADDY_AUTOSAVE_PATH = "/config/caddy/autosave.json"
-MAX_CADDY_ROUTE_ENTRIES = 4096
+MAX_ROUTE_ENTRIES = 4096
 
 
 def read_caddy_config(container, run):
@@ -58,6 +58,7 @@ def nginx_config_args(command):
 
 
 def nginx_pairs(config, candidates=None):
+    remaining = MAX_ROUTE_ENTRIES
     lexer = shlex.shlex(config, posix=True, punctuation_chars="{};")
     lexer.whitespace_split = True
     depth = 0
@@ -79,6 +80,9 @@ def nginx_pairs(config, candidates=None):
                     safe &= depth == server + 1 and words == ["location", "/"]
             elif char == "}":
                 if server == depth:
+                    remaining -= len(hosts) * max(1, len(ports))
+                    if remaining < 0:
+                        raise ValueError("Too many nginx routes")
                     for port in ports or [80]:
                         for host in hosts:
                             if candidates is not None:
@@ -117,6 +121,7 @@ def apache_pairs(config):
 
 def apache_config_aliases(config, single_hosts, candidates=None):
     """Read aliases omitted from -S for addresses with only one virtual host."""
+    remaining = MAX_ROUTE_ENTRIES
     ports = []
     primary = ""
     aliases = []
@@ -134,6 +139,9 @@ def apache_config_aliases(config, single_hosts, candidates=None):
             ]
             primary, aliases, targets, safe = "", [], [], True
         elif line.lower() == "</virtualhost>":
+            remaining -= len(ports) * (1 + len(aliases))
+            if remaining < 0:
+                raise ValueError("Too many Apache routes")
             for port in ports:
                 if candidates is not None:
                     for host in [primary, *aliases]:
@@ -172,9 +180,10 @@ def apache_sites(execute, binary, run):
         module = "modules/mod_info.so" if binary == "httpd" else "/usr/lib/apache2/modules/mod_info.so"
         try:
             config = run([*command, "-t", "-D", "DUMP_CONFIG", "-C", f"LoadModule info_module {module}"])
-            pairs.extend(apache_config_aliases(config, single_hosts, candidates))
+            aliases = list(apache_config_aliases(config, single_hosts, candidates))
+            pairs.extend(aliases)
         except (OSError, ValueError, subprocess.TimeoutExpired):
-            pass
+            return routes(pairs)
     return attributed(routes(pairs), candidates, execute[-1], run)
 
 
@@ -196,7 +205,7 @@ def uses_local_docker_provider(options):
     )
 
 
-def traefik_pairs(options, labels):
+def traefik_entrypoints(options):
     entries = {}
     for flag, value in options.items():
         name = TRAEFIK_ENTRYPOINT_RE.fullmatch(flag)
@@ -207,76 +216,87 @@ def traefik_pairs(options, labels):
                 and options.get(f"--entrypoints.{name}.asdefault", "").lower() == "true"]
     if not defaults:
         defaults = [name for name in entries if name != "traefik"]
-    exposed = options.get("--providers.docker.exposedbydefault", "true")
-    for row in labels:
-        settings = {k.lower(): v for k, v in (row or {}).items()}
-        if settings.get("traefik.enable", exposed).lower() != "true":
-            continue
-        for key, rule in settings.items():
-            if not TRAEFIK_ROUTER_RULE_RE.fullmatch(key):
-                continue
-            names = settings.get(key[:-4] + "entrypoints", "").lower()
-            for entry in names.split(",") if names else defaults:
-                for clause in rule.split("||"):
-                    match = TRAEFIK_HOST_RE.fullmatch(clause.strip())
-                    if not match:
-                        continue
-                    yield entries.get(entry.strip(), 0), match[2]
+    return entries, [entries[name] for name in defaults]
 
 
 def traefik_sites(options, ids, rows, container, run):
-    sites = routes(traefik_pairs(options, rows))
-    candidates = {}
-    owners = {}
-    rows = [{k.lower(): v for k, v in (row or {}).items()} for row in rows]
-    if len(rows) != len(ids):
-        return sites
+    entries, defaults = traefik_entrypoints(options)
     exposed = options.get("--providers.docker.exposedbydefault", "true")
-    enabled = [(owner, row) for owner, row in zip(ids, rows)
-               if row.get("traefik.enable", exposed).lower() == "true"]
+    owners = {}
     router_counts = {}
-    for owner, row in enabled:
-        for key in row:
-            if TRAEFIK_ROUTER_RULE_RE.fullmatch(key):
-                router_counts[key] = router_counts.get(key, 0) + 1
+    routers = []
+    can_attribute = len(rows) == len(ids)
+    remaining = MAX_ROUTE_ENTRIES
+
+    for index, labels in enumerate(rows):
+        row = {k.lower(): v for k, v in (labels or {}).items()}
+        if row.get("traefik.enable", exposed).lower() != "true":
+            continue
+        owner = ids[index] if index < len(ids) else None
+        services = {}
+        for key, value in row.items():
             parts = key.split(".")
             if parts[:3] == ["traefik", "http", "services"] and len(parts) > 4:
                 owners.setdefault(parts[3], set()).add(owner)
-    for owner, row in enabled:
+                services.setdefault(parts[3], {})[".".join(parts[4:])] = value
         for key, rule in row.items():
             if not TRAEFIK_ROUTER_RULE_RE.fullmatch(key):
                 continue
+            router_counts[key] = router_counts.get(key, 0) + 1
             prefix = key[:-4]
-            services = [service for service, members in owners.items() if owner in members]
-            service = row.get(prefix + "service", services[0] if len(services) == 1 else "")
-            port = row.get(f"traefik.http.services.{service}.loadbalancer.server.port", "")
-            pure = all(TRAEFIK_HOST_RE.fullmatch(part.strip()) for part in rule.split("||"))
-            if not pure:
-                return sites
-            valid = (router_counts[key] == 1 and service in services and owners[service] == {owner} and port.isdigit()
-                     and not row.get(prefix + "middlewares") and not row.get("traefik.docker.network")
-                     and all(k == f"traefik.http.services.{service}.loadbalancer.server.port"
-                             for k in row if k.startswith(f"traefik.http.services.{service}.")))
-            router = {k: v for k, v in row.items() if not TRAEFIK_ROUTER_RULE_RE.fullmatch(k) or k == key}
-            for entry, host in traefik_pairs(options, [router]):
-                candidates.setdefault((entry, host.lower().rstrip(".")), []).append(owner if valid else None)
-    return attributed(sites, candidates, container, run, network=options.get("--providers.docker.network"))
+            hosts = []
+            for clause in rule.split("||"):
+                match = TRAEFIK_HOST_RE.fullmatch(clause.strip())
+                if match and not match[2].endswith(".."):
+                    hosts.append(match[2].lower().removesuffix("."))
+                else:
+                    can_attribute = False
+            if not hosts:
+                continue
+            names = row.get(prefix + "entrypoints", "").lower()
+            ports = [entries.get(name.strip(), 0) for name in names.split(",")] if names else defaults
+            remaining -= len(ports) * len(hosts)
+            if remaining < 0:
+                return {}
+            service = row.get(prefix + "service", next(iter(services)) if len(services) == 1 else "")
+            config = services.get(service, {})
+            valid = (len(config) == 1 and config.get("loadbalancer.server.port", "").isdigit()
+                     and not row.get(prefix + "middlewares") and not row.get("traefik.docker.network"))
+            routers.append((key, ports, hosts, owner, service if valid else None))
+
+    candidates = {}
+    for key, ports, hosts, owner, service in routers:
+        valid = can_attribute and router_counts[key] == 1 and service and owners[service] == {owner}
+        for port in ports:
+            for host in hosts:
+                candidates.setdefault((port, host), []).append(owner if valid else None)
+    return attributed(routes(candidates), candidates, container, run, network=options.get("--providers.docker.network"))
 
 
-def ddev_pairs(projects, ports):
+def ddev_sites(projects, ports, container, run):
     published_to_internal = {}
     for internal, bindings in ports.items():
         if internal.endswith("/tcp"):
             for binding in bindings or []:
                 published_to_internal.setdefault(binding["HostPort"], set()).add(int(internal.split("/")[0]))
+    candidates = {}
+    remaining = MAX_ROUTE_ENTRIES
     for project in projects:
         if project.get("status") != "running":
             continue
+        pairs = set()
         for key in ("primary_url", "httpurl", "httpsurl"):
             url = urlsplit(project.get(key) or "")
             if url.scheme in ("http", "https") and url.hostname:
                 published = str(url.port or (443 if url.scheme == "https" else 80))
-                yield from ((port, url.hostname) for port in published_to_internal.get(published, ()))
+                internal_ports = published_to_internal.get(published, ())
+                remaining -= len(internal_ports)
+                if remaining < 0:
+                    return {}
+                pairs.update((port, url.hostname) for port in internal_ports)
+        for pair in pairs:
+            candidates.setdefault(pair, []).append(project.get("name"))
+    return attributed(routes(candidates), candidates, container, run, ddev=True)
 
 
 def docker_endpoints(run, ddev=False):
@@ -377,7 +397,7 @@ def backend_for(routes, container, endpoints, aliases):
 
 def caddy_sites(config, container, run):
     servers = ((json.loads(config).get("apps") or {}).get("http") or {}).get("servers") or {}
-    remaining = MAX_CADDY_ROUTE_ENTRIES
+    remaining = MAX_ROUTE_ENTRIES
     groups = []
     for server in servers.values():
         server_routes = server.get("routes", [])
@@ -431,12 +451,7 @@ def extract(container, command, name, ports, run):
     execute = ["docker", "exec", container]
     if name == "/ddev-router":
         projects = json.loads(run(["ddev", "list", "-j"]))["raw"] or []
-        candidates = {}
-        for project in projects:
-            name = project.get("name")
-            for port, host in set(ddev_pairs([project], ports)):
-                candidates.setdefault((port, host), []).append(name)
-        return attributed(routes(candidates), candidates, container, run, ddev=True)
+        return ddev_sites(projects, ports, container, run)
     if "nginx" in binaries:
         config = run([*execute, "nginx", "-T", *nginx_config_args(command)])
         candidates = {}
