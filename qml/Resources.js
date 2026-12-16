@@ -104,11 +104,28 @@ function appendSample(history, value) {
   return value < 0 ? [] : (history || []).concat([value]).slice(-HISTORY_LIMIT)
 }
 
+// Both metrics end at the same reading, but either history can restart independently.
+function historyTimes(times, count) {
+  return count && times && times.length >= count ? times.slice(-count) : []
+}
+
+function elapsedLabel(times) {
+  if (times.length < 2) return ""
+  var seconds = Math.round(times[times.length - 1] - times[0])
+  if (seconds < 1) return " · <1s"
+  if (seconds < 60) return " · " + seconds + "s"
+  return " · " + Math.floor(seconds / 60) + "m " + (seconds % 60) + "s"
+}
+
 function sample(reading, previous, cpuPercent) {
   var bytes = validMemory(reading.memoryBytes)
+  var times = previous?.metrics.sampleTimes || []
+  var at = validCpu(reading.sampledAt)
+  if (times.length && at <= times[times.length - 1]) times = []
   return {
     cpuSeconds: reading.cpuSeconds, sampledAt: reading.sampledAt,
     metrics: {
+      sampleTimes: appendSample(times, at),
       memoryBytes: bytes, memoryHistory: appendSample(previous?.metrics.memoryHistory, bytes),
       cpuPercent: cpuPercent, cpuHistory: appendSample(previous?.metrics.cpuHistory, cpuPercent)
     }

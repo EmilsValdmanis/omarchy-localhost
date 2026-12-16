@@ -154,6 +154,7 @@ def inspect_container_resources(container_ids: Sequence[str]) -> dict[str, dict[
             continue
         if result.returncode != 0:
             continue
+        sampled_at = time.monotonic()
         for line in result.stdout.splitlines():
             fields = line.split("\t", 2)
             if len(fields) < 2 or not CONTAINER_ID_RE.fullmatch(fields[0]):
@@ -162,6 +163,7 @@ def inspect_container_resources(container_ids: Sequence[str]) -> dict[str, dict[
             container_id = index.get(reported[:12])
             if container_id and (container_id.startswith(reported) or reported.startswith(container_id)):
                 resources[container_id] = {
+                    "sampledAt": sampled_at,
                     "memoryBytes": parse_docker_memory(fields[1]),
                     "cpuPercent": parse_docker_cpu(fields[2]) if len(fields) == 3 else -1,
                 }

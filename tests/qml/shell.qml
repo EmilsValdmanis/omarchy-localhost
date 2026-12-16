@@ -344,7 +344,12 @@ ShellRoot {
         panel.firewallRules = []
         panel.showDiagnostics = false
         panel.showFirewallRules = true
-        tryCompare(findChild(panel, "firewallList"), "count", 0)
+        var access = findChild(panel, "firewallList")
+        tryCompare(access, "count", 0)
+        panel.firewallRulesUnreadable = true
+        check(access.emptyText.includes("Could not read UFW rules"))
+        panel.firewallRulesUnreadable = false
+        check(access.emptyText.includes("No LAN access rules yet"))
       }
 
       function test_keyboard_navigation_actions_and_confirmation() {
@@ -2092,11 +2097,14 @@ ShellRoot {
         servers[0].memoryBytes = 123 * 1048576
         servers[0].cpuPercent = 157.25
         servers[0].cpuHistory = [12.5,157.25]
+        servers[0].sampleTimes = [1, 16, 31, 46, 61, 76, 78, 80]
         panel.servers = servers.map(Servers.normalizeServer)
         tryVerify(function() { return row.server.name === "Renamed server" })
         equal(findChild(row, "serverMemory").text, "123 MiB")
         equal(findChild(row, "serverCpu").text, "157% CPU")
         equal(findChild(row, "cpuSparkline").samples[1], 157.25)
+        compare(findChild(row, "cpuSparkline").times, [78, 80])
+        compare(findChild(row, "memorySparkline").times, servers[0].sampleTimes)
         mouseClick(row, row.width / 2, row.height / 2)
         equal(panel.selectedServer().serverId, "server-0")
         panel.focusNavigation()

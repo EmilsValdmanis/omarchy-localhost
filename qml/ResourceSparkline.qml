@@ -6,6 +6,7 @@ Canvas {
   id: root
   property real minimumPeak: 0
   property var samples: []
+  property var times: []
   property color lineColor: Theme.Color.accent
 
   implicitWidth: Style.space(48)
@@ -13,6 +14,7 @@ Canvas {
   antialiasing: true
   onMinimumPeakChanged: requestPaint()
   onSamplesChanged: requestPaint()
+  onTimesChanged: requestPaint()
   onLineColorChanged: requestPaint()
   onWidthChanged: requestPaint()
   onHeightChanged: requestPaint()
@@ -26,9 +28,11 @@ Canvas {
     var high = Math.max(minimumPeak, Math.max.apply(null, samples))
     var span = high - low
     var inset = 3
+    var elapsed = times.length === samples.length ? times[times.length - 1] - times[0] : 0
     context.beginPath()
     for (let index = 0; index < samples.length; index++) {
-      let x = inset + index * (width - inset * 2) / Math.max(1, samples.length - 1)
+      let fraction = elapsed > 0 ? (times[index] - times[0]) / elapsed : index / Math.max(1, samples.length - 1)
+      let x = inset + fraction * (width - inset * 2)
       let y = span ? height - inset - (samples[index] - low) / span * (height - inset * 2)
         : height / 2
       if (index === 0) context.moveTo(x, y)

@@ -35,6 +35,7 @@ Item {
     required property string value
     required property bool available
     required property string tip
+    readonly property var times: Resources.historyTimes(row.server.sampleTimes, samples.length)
     spacing: Style.space(9)
 
     ResourceSparkline {
@@ -42,6 +43,7 @@ Item {
       Layout.preferredWidth: Style.space(62)
       Layout.preferredHeight: Style.space(14)
       samples: line.samples
+      times: line.times
       minimumPeak: line.cpu ? 100 : 0
       lineColor: line.cpu ? row.dim : row.memoryColor
     }
@@ -59,7 +61,7 @@ Item {
     HoverHandler { id: resourceHover }
     PanelToolTip {
       visible: resourceHover.hovered
-      text: line.tip
+      text: line.tip + Resources.elapsedLabel(line.times)
     }
   }
 

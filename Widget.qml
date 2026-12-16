@@ -7,6 +7,7 @@ import Quickshell.Io
 import qs.Commons
 import qs.Ui
 import "qml" as Internal
+import "shared" as Shared
 import "qml/Actions.js" as Actions
 import "qml/Diagnostics.js" as Diagnostics
 import "qml/Paths.js" as Paths
@@ -20,22 +21,26 @@ BarWidget {
   property string notice: ""
   property bool noticeUrgent: false
 
-  readonly property int serverCount: radar.serverCount
+  readonly property var radar: Shared.Localhost.radar
+  Component.onCompleted: Shared.Localhost.attach(root)
+  Component.onDestruction: Shared.Localhost.detach(root)
+
+  readonly property int serverCount: radar?.serverCount || 0
   // Keep the existing setting key so saved preferences survive the badge removal.
   readonly property bool showServerCount: setting("showCountBadge", true)
   readonly property string countLabel: showServerCount && serverCount > 0 ? String(serverCount) : ""
   readonly property string glyph: "\uf0ac"
   readonly property bool showWhenEmpty: setting("showWhenEmpty", false)
-  readonly property var includedPorts: Ports.parsePortSet(radar.alwaysIncludePorts)
+  readonly property var includedPorts: Ports.parsePortSet(radar?.alwaysIncludePorts || "")
   readonly property bool hasManagedSkippedPorts: {
-    return radar.diagnostics.some(function(entry) {
+    return !!radar && radar.diagnostics.some(function(entry) {
       return entry.reason === Diagnostics.REASONS.ignored || entry.serviceKey || includedPorts[entry.port] === true
     })
   }
   readonly property bool opened: card.open
   readonly property string panelScreenName: Screen.name
 
-  visible: serverCount > 0 || showWhenEmpty || hasManagedSkippedPorts || radar.actionName === "restart" || !!radar.failedRestart
+  visible: serverCount > 0 || showWhenEmpty || hasManagedSkippedPorts || radar?.actionName === "restart" || !!radar?.failedRestart
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -106,6 +111,29 @@ BarWidget {
     firewall.requestQr(server, setting("authorizeFirewallForQr", true))
   }
 
+  // Only dispatch against a current discovery result. A recycled port or a
+  // changed LAN address between CLI selection and dispatch invalidates it.
+  function requestEndpoint(action, serverId, url) {
+    var server = radar.servers.find(function(row) { return row.serverId === serverId })
+    if (!server || !url) return "Server changed. Run the command again."
+    if (action === "qr") {
+      if (!server.lanAvailable || server.lanUrl !== url) return "LAN address changed or unavailable."
+      if (panel.pendingAction || firewall.busy || firewall.pendingServer) return "Another confirmation is pending."
+      open()
+      openQr(server)
+      return "ok"
+    }
+    if (url !== server.localUrl) {
+      let site = server.sites.find(function(entry) { return entry.url === url })
+      if (!site) return "Site changed. Run the command again."
+      server = { localUrl: site.url }
+    }
+    if (action === "open") openServer(server)
+    else if (action === "copy") copyServer(server, false)
+    else return "Unsupported action."
+    return "ok"
+  }
+
   function open() {
     card.open = true
     radar.scan()
@@ -129,19 +157,12 @@ BarWidget {
     return target
   }
 
-  Internal.RadarService {
-    id: radar
-    objectName: "localhostRadarService"
-    refreshIntervalSec: Math.min(30, Math.max(1, Number(root.setting("refreshIntervalSec", 2)) || 2))
-    includeDocker: root.setting("includeDocker", true)
-    ignoredPorts: String(root.setting("ignoredPorts", "") || "")
-    skippedServices: Sources.savedServices(root.setting("skippedServices", {}))
-    alwaysIncludePorts: String(root.setting("alwaysIncludePorts", "") || "")
-    selectedLanInterface: String(root.setting("lanInterface", "") || "")
-    panelActive: card.open
-    onActionFinished: function(action, successful, detail, serverId) {
-      if (action === "restart" && !successful && radar.failedRestart && radar.failedRestart.serverId === serverId) return
-      if (radar.stoppingProjectRoot === "") root.showNotice(detail, !successful)
+  Connections {
+    target: root.radar
+    function onActionFinished(action, successful, detail, serverId) {
+      if (!root.opened) return
+      if (action === "restart" && !successful && root.radar.failedRestart?.serverId === serverId) return
+      if (root.radar.stoppingProjectRoot === "") root.showNotice(detail, !successful)
     }
   }
 
@@ -166,19 +187,29 @@ BarWidget {
   }
 
   IpcHandler {
+    enabled: Shared.Localhost.primary === root
     target: root.moduleName
     function open(): string { root.ipcPanel(root.bar).open(); return "ok" }
     function close(): string { root.ipcPanel(root.bar).close(); return "ok" }
     function toggle(): string { root.ipcPanel(root.bar).toggle(); return "ok" }
-    function refresh(): string { radar.refresh(); firewall.refresh(); return "ok" }
+    function refresh(): string { root.radar.refresh(); firewall.refresh(); return "ok" }
+    function request(action: string, serverId: string, url: string): string {
+      return root.ipcPanel(root.bar).requestEndpoint(action, serverId, url)
+    }
     function status(): string {
       var detectedServers = []
-      for (let server of radar.servers) {
+      for (let server of root.radar.servers) {
         detectedServers.push({
           id: server.serverId,
           name: server.name,
           framework: server.framework,
           port: server.port,
+          pid: server.pid,
+          containerId: server.containerId,
+          cwd: server.cwd,
+          projectRoot: server.projectRoot,
+          projectPath: server.projectPath,
+          gitBranch: server.gitBranch,
           cwdDeleted: server.cwdDeleted,
           localUrl: server.localUrl,
           sites: server.sites,
@@ -193,14 +224,14 @@ BarWidget {
       return JSON.stringify({
         serverCount: root.serverCount,
         servers: detectedServers,
-        scanning: radar.scanning,
-        scanError: radar.scanError,
-        warnings: radar.warnings,
-        diagnostics: radar.diagnostics,
-        scanSummary: radar.scanSummary,
-        lanIp: radar.lanIp,
-        lanInterface: radar.lanInterface,
-        lanSubnet: radar.lanSubnet,
+        scanning: root.radar.scanning,
+        scanError: root.radar.scanError,
+        warnings: root.radar.warnings,
+        diagnostics: root.radar.diagnostics,
+        scanSummary: root.radar.scanSummary,
+        lanIp: root.radar.lanIp,
+        lanInterface: root.radar.lanInterface,
+        lanSubnet: root.radar.lanSubnet,
         managedFirewallRules: firewall.managedRules,
         firewallRulesUnreadable: firewall.rulesUnreadable
       })
@@ -229,7 +260,7 @@ BarWidget {
       : "Localhost · no servers"
     onPressed: function(mouseButton) {
       if (mouseButton === Qt.RightButton) {
-        radar.refresh()
+        root.radar.refresh()
         firewall.refresh()
       } else root.toggle()
     }
@@ -275,22 +306,23 @@ BarWidget {
       id: panel
       anchors.fill: parent
       panelActive: card.open
-      servers: radar.servers
-      systemCpu: radar.systemCpu
-      systemMemory: radar.systemMemory
+      servers: root.radar?.servers || []
+      systemCpu: root.radar?.systemCpu || ({})
+      systemMemory: root.radar?.systemMemory || ({})
       notice: root.notice
       noticeUrgent: root.noticeUrgent
-      failedRestart: radar.failedRestart
+      failedRestart: root.radar?.failedRestart || null
       onOpenRestartLogRequested: function(path) { restartLogCheck.start(["test", "-r", path]) }
-      onDismissRestartFailureRequested: radar.failedRestart = null
-      scanError: radar.scanError
-      warnings: radar.warnings
-      diagnostics: radar.diagnostics
+      onDismissRestartFailureRequested: root.radar.failedRestart = null
+      scanError: root.radar?.scanError || ""
+      warnings: root.radar?.warnings || []
+      diagnostics: root.radar?.diagnostics || []
       includedPorts: root.includedPorts
-      scanning: radar.scanning
+      scanning: root.radar?.scanning || false
       firewallRules: firewall.managedRules
+      firewallRulesUnreadable: firewall.rulesUnreadable
       firewallBusy: firewall.mutationBusy
-      forceStopServerId: currentServer && radar.forceStopSourceKeys[Sources.key(currentServer)]
+      forceStopServerId: currentServer && root.radar && root.radar.forceStopSourceKeys[Sources.key(currentServer)]
         ? currentServer.serverId : ""
 
       onCloseRequested: root.close()
@@ -299,7 +331,7 @@ BarWidget {
       onSkipServiceRequested: function(server) { root.setServiceSkipped(server.serviceKey, server.serviceName, server.cwd, true) }
       onRestoreServiceRequested: function(key, name) { root.setServiceSkipped(key, name, "", false) }
       onRefreshRequested: {
-        radar.refresh()
+        root.radar.refresh()
         firewall.refresh()
       }
       onOpenRequested: function(server) { root.openServer(server) }
@@ -312,16 +344,16 @@ BarWidget {
       onProjectRequested: function(server) {
         Quickshell.execDetached(["omarchy-launch-editor", server.cwd])
       }
-      onRestartRequested: function(server) { radar.restart(server) }
-      onStopRequested: function(server) { radar.stop(server) }
-      actionBusy: radar.actionBusy
-      stoppingProjectRoot: radar.stoppingProjectRoot
+      onRestartRequested: function(server) { root.radar.restart(server) }
+      onStopRequested: function(server) { root.radar.stop(server) }
+      actionBusy: root.radar?.actionBusy || false
+      stoppingProjectRoot: root.radar?.stoppingProjectRoot || ""
       onProjectStopRequested: function(projectRoot) {
-        if (radar.stopProject(projectRoot))
+        if (root.radar.stopProject(projectRoot))
           root.showNotice("Stopping all servers in " + Paths.basename(projectRoot) + "…", false)
       }
       onProjectStopCanceled: function(message) { root.showNotice(message, true) }
-      onForceStopRequested: function(server) { radar.forceStop(server) }
+      onForceStopRequested: function(server) { root.radar.forceStop(server) }
       onFirewallAuthorizationConfirmed: function(server) {
         firewall.authorize(server)
       }

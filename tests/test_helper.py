@@ -172,11 +172,12 @@ class ProcessInspectionTests(unittest.TestCase):
         for value in ("--", "NaN%", "-2%", "123", "1.2.3%", "9" * 400 + "%"):
             self.assertEqual(sampling.parse_docker_cpu(value), -1)
 
-    def test_container_stats_are_batched_and_fail_open(self):
+    @mock.patch.object(sampling.time, "monotonic", return_value=42.5)
+    def test_container_stats_are_batched_and_fail_open(self, _clock):
         result = subprocess.CompletedProcess([], 0, "abc123def456\t24MiB / 1GiB\t157.25%\n", "")
         with mock.patch.object(sampling.subprocess, "run", return_value=result) as run:
             self.assertEqual(sampling.inspect_container_resources(["abc123def456", "abc123def456"]), {
-                "abc123def456": {"memoryBytes": 25165824, "cpuPercent": 157.25}
+                "abc123def456": {"sampledAt": 42.5, "memoryBytes": 25165824, "cpuPercent": 157.25}
             })
             run.assert_called_once()
             self.assertIn("{{.CPUPerc}}", run.call_args.args[0][4])
@@ -192,7 +193,7 @@ class ProcessInspectionTests(unittest.TestCase):
         with mock.patch.object(sampling.subprocess, "run", side_effect=stats_for_batch) as run:
             resources = sampling.inspect_container_resources(ids)
             self.assertEqual(len(resources), 150)
-            self.assertEqual(resources[ids[-1]], {"memoryBytes": 1048576, "cpuPercent": -1})
+            self.assertEqual(resources[ids[-1]], {"sampledAt": 42.5, "memoryBytes": 1048576, "cpuPercent": -1})
             self.assertEqual([len(call.args[0]) - 5 for call in run.call_args_list], [128, 22])
 
 

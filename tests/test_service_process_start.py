@@ -87,6 +87,21 @@ ShellRoot {
 ''')
             check_test_result(result, "FIREWALL_TEST_RESULT", 1)
 
+    @unittest.skipUnless((OMARCHY_SHELL / "Ui").is_dir(), "Omarchy shell is not installed")
+    def test_widgets_share_one_service_and_cli_target_across_screen_changes(self):
+        with QmlRuntime() as qml:
+            qml.add_omarchy_imports(ui_overrides={"KeyboardPanel.qml": REPO / "tests/qml/KeyboardPanelStub.qml"})
+            qml.env.update(LOCALHOST_CLI=str(REPO / "omarchy-localhost"), TEST_SHELL=str(qml.root))
+            for command in ("id", "ip", "ss", "docker"):
+                qml.command(command, "exit 1")
+            qml.command("omarchy-shell", 'exec quickshell ipc -p "$TEST_SHELL" call -- "$@"')
+            qml.command("omarchy-launch-browser", 'echo "$1" > "$TEST_SHELL/open"')
+            qml.command("wl-copy", 'echo "$1" > "$TEST_SHELL/copy"')
+            result = qml.run((REPO / "tests/qml/widget_ipc.qml").read_text(), timeout=30)
+            check_test_result(result, "WIDGET_RESULT", 1)
+            self.assertEqual((qml.root / "open").read_text().strip(), "http://127.0.0.2:5173")
+            self.assertEqual((qml.root / "copy").read_text().strip(), "http://app.localhost:5173/")
+
     def test_port_choices_use_host_settings_and_report_rejected_saves(self):
         if not (OMARCHY_SHELL / "Ui").is_dir():
             self.skipTest("Omarchy shell is not installed")

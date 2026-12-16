@@ -25,7 +25,7 @@ function serviceEntries(rules, portsByKey) {
     var rule = rules[key]
     var ports = Array.from(new Set(portsByKey[key] || [])).sort(function(a, b) { return a - b })
     var endpoints = ports.map(function(port) { return ":" + port }).join(", ")
-    return { serviceKey: key, port: 0, process: rule.name, reason: REASONS.skippedService,
+    return { serviceKey: key, port: 0, ports: ports, process: rule.name, reason: REASONS.skippedService,
       detail: [rule.cwd, endpoints || "No detected endpoint"].filter(Boolean).join(" · ") }
   })
 }
