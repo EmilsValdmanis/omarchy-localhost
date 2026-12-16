@@ -85,10 +85,12 @@ Regenerate the shared marketplace and README preview after UI changes.
 python3 tests/run_qml.py --gif
 ```
 
-The command uses FFmpeg to encode `preview.gif`, a 1280×720 loop of branch
+The command uses FFmpeg to encode `preview.gif`, a 2160×720 loop of branch
 search, keyboard selection and QR sharing. The existing `--previews` flag
-also generates this GIF. Keep the first frame readable as a still for the
-marketplace grid.
+also generates this GIF. Marketplace cards can crop the sides down to about
+2:1. Keep the text, panel and phone in the center and check the first frame
+as a still. The renderer checks each frame against that crop and limits the
+animation to 120 megapixels total.
 
 The preview uses the actual panel, fixed demo data, the installed
 [Motion Blur](https://github.com/erikrjohansson/omarchy-motion-blur-theme)
@@ -102,7 +104,8 @@ Set `LOCALHOST_PREVIEW_THEME` to another theme directory,
 save elsewhere. The preview QR retains the Rick Astley easter egg. Rendering
 uses an isolated Quickshell instance and leaves the desktop theme unchanged.
 Inspect the GIF before committing. The fixtures and keyboard sequence
-live in `tests/qml/previews.qml` and the animated layout in `tests/qml/Marketplace.qml`.
+live in `tests/qml/previews.qml`, the animated layout in `tests/qml/Marketplace.qml`,
+and the illustrated mobile checkout in `tests/qml/DemoPhone.qml`.
 
 ## Pull requests
 

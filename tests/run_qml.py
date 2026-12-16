@@ -71,7 +71,8 @@ def main():
             env["LOCALHOST_PREVIEW_WALLPAPER"] = wallpaper.resolve().as_uri()
             shutil.copyfile(repo / "tests/qml/previews.qml", stage / "shell.qml")
             shutil.copyfile(repo / "tests/qml/Marketplace.qml", stage / "Marketplace.qml")
-            preview = qml.run(timeout=30)
+            shutil.copyfile(repo / "tests/qml/DemoPhone.qml", stage / "DemoPhone.qml")
+            preview = qml.run(timeout=60)
             output = output_of(preview)
             print(output, end="")
             if preview.returncode or RUNTIME_ERRORS.search(output):
