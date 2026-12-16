@@ -273,7 +273,7 @@ test("explains rejected listeners without hiding extra HTTP candidates", () => {
     },
   }
   assert.deepEqual(plain(Discovery.classifyListeners(listeners, processes, { 4567: true }, {}).diagnostics), [
-    { port: 4567, process: "node", reason: "ignored" },
+    { port: 4567, pid: 410, process: "node", reason: "ignored" },
   ])
   assert.deepEqual(plain(Discovery.classifyListeners(listeners, processes, { 4567: true }).contexts)
     .map(context => context.listener.port), [5173, 5199])
@@ -556,4 +556,15 @@ test("verified argv keeps quoted flag-like arguments separate from inspector opt
   const result = Discovery.classifyListeners([listener(9229), listener(9230)], processes)
   assert.deepEqual(plain(result.contexts.map(row => row.listener.port)), [9229])
   assert.deepEqual(plain(result.diagnostics.map(row => row.reason)), ["debugger"])
+})
+
+test("nonstandard loopback URLs follow the exact host used for discovery", () => {
+  for (const [address, host] of [["127.0.0.2", "127.0.0.2"], ["127.42.0.1", "127.42.0.1"],
+    ["127.0.0.1", "localhost"], ["::1", "localhost"], ["0.0.0.0", "localhost"]]) {
+    const context = { listener: { addresses: [address], port: 5173 }, framework: {}, process: { cwd: "/app" } }
+    const server = Discovery.serverFromContext(context, "http", {})
+    assert.equal(server.localUrl, "http://" + host + ":5173")
+    if (host !== "localhost") assert.equal(Discovery.probeUrl(Discovery.firstProbe(context)), server.localUrl + "/")
+    assert.equal(server.lanUrl, "")
+  }
 })

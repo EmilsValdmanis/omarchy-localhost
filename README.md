@@ -32,7 +32,9 @@ between projects, enable **Show when no servers are running** in the plugin sett
 Servers are grouped by project. When you run two worktrees of the same
 repository, their headers show the branch names. Press `/` to search across
 projects, branches, frameworks, hostnames and ports. Combine terms in any order,
-like `atlas web` or `3002 checkout`. Press `Enter` to open the first match.
+like `atlas web`, `3002 checkout` or `checkout-redesign shop.localhost`. Proxy
+sites also match the parent project's branch and path. Press `Enter` to open
+the first match.
 
 Click a port or double-click a row to open it. Select a row to use **Copy**
 or **QR** in the bottom toolbar.
@@ -47,7 +49,10 @@ and how much is busy overall. The **RAM overview** shows server usage and
 total installed memory. Docker and native samples refresh at different times,
 so their combined CPU reading can briefly exceed the system reading.
 
-Each server row shows CPU and RAM trends for up to 30 samples. In a row,
+Each server row shows CPU and RAM trends for up to 30 samples. Points are
+spaced by elapsed time. Hover over a graph to see how much time it covers.
+Monitors share discovery and sampling. Opening the panel on any screen
+switches to faster sampling until all panels are closed. In a row,
 **100% CPU means one fully used core**. On an eight-core machine, that’s
 12.5% in the overview. Native CPU readings appear after two samples.
 
@@ -124,7 +129,49 @@ pnpm exec vite --host 0.0.0.0
 
 If **QR** is disabled, check whether the server is listening only on
 `127.0.0.1` or `::1`. If UFW blocks the connection, Localhost can authorize
-the port for your subnet. Manage those rules under **Access**.
+the port for your subnet. Manage those rules under **Access**. If the panel
+cannot read UFW rules, it shows a warning. Press `Ctrl+R` to retry.
+
+## Terminal commands
+
+The optional `omarchy-localhost` command uses the running widget's inventory.
+It requires the widget to be enabled. After installing the plugin, link the
+command into a directory on your `PATH` so it follows plugin updates.
+
+```bash
+mkdir -p "$HOME/.local/bin"
+ln -s "${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/emils.localhost/omarchy-localhost" "$HOME/.local/bin/omarchy-localhost"
+```
+
+From a checkout, use `./omarchy-localhost` with the matching widget version.
+
+```bash
+omarchy-localhost list
+omarchy-localhost list --json
+omarchy-localhost open .
+omarchy-localhost open web --cwd
+omarchy-localhost copy shop.localhost
+omarchy-localhost who 3000
+omarchy-localhost qr 5173
+omarchy-localhost wait api --timeout 60
+omarchy-localhost watch
+```
+
+- **open**, **copy**, **qr** and **wait** accept a service name, project name,
+  branch, port, proxy hostname or local URL. With no target or `.`, the closest
+  matching working directory or project root wins. Use `open api --cwd` to
+  find the current project's API even from a sibling package such as `web`.
+  Interactive commands offer a numbered picker
+  for ties. Scripts and **wait** report ambiguous matches and exit nonzero.
+- **qr** starts the usual LAN sharing flow in the widget. Confirm any requested
+  firewall change there. A successful action command means the widget accepted
+  the request.
+- **who** includes skipped listeners from the latest scan. It can only show
+  listeners the widget detected. **list --json** returns the widget status
+  object with `servers`, nested `sites`, `diagnostics` and scan warnings.
+- **wait** prints the local URL when the server appears, with a default timeout
+  of 30 seconds. An HTTP error can still count as discovery. **watch** checks
+  the inventory every two seconds and prints changes until you press Ctrl+C.
 
 ## Optional keyboard shortcut
 
@@ -138,6 +185,8 @@ o.bind("SUPER + SHIFT + L", "Localhost", "omarchy-shell emils.localhost toggle")
 ## Uninstall
 
 Remove any firewall rules you added through **Access** before removing the plugin.
+If you created the optional command link, remove it with
+`unlink "$HOME/.local/bin/omarchy-localhost"`.
 
 ```bash
 omarchy plugin remove emils.localhost

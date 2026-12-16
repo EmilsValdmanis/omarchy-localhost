@@ -138,3 +138,17 @@ test("site filtering keeps parent context and distinguishes resource and stop ta
   assert.equal(Servers.filterPanel(snapshot, "caddy", "docker", true).rows.length, 3)
   assert.equal(Servers.filterPanel(snapshot, "", "lan", true).rows.length, 0)
 })
+
+test("proxy search combines project metadata with one specific site", () => {
+  const proxy = Servers.normalizeServer({ name: "Caddy", source: "docker", projectRoot: "/work/atlas",
+    gitBranch: "checkout-redesign", cwd: "/work/atlas/infra", projectPath: "infra", port: 443,
+    sites: ["shop", "docs"].map(name => ({ host: name + ".localhost", url: "https://" + name + ".localhost/" })) })
+  const snapshot = Servers.panelSnapshot([proxy])
+  for (const query of ["checkout-redesign shop.localhost", "shop.localhost infra", "ATLAS Shop.localhost checkout"]) {
+    const result = Servers.filterPanel(snapshot, query, "docker", true)
+    assert.equal(result.firstMatch, 1)
+    assert.deepEqual(plain(result.rows.map(row => row.name)), ["Caddy", "shop.localhost"])
+    assert.equal(result.rows[1].cwd, "")
+  }
+  assert.equal(Servers.filterPanel(snapshot, "shop.localhost docs.localhost", "all", true).rows.length, 0)
+})

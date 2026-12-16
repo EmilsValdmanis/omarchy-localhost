@@ -107,7 +107,7 @@ test("container CPU retains fractional samples, limits history and fails indepen
   assert.equal(sample.cpuHistory[0], 3.25)
   assert.equal(sample.cpuPercent, 101.25)
   assert.deepEqual(plain(sample.memoryHistory), [])
-  assert.deepEqual(plain(read(null, 42)), { cpuPercent: -1, cpuHistory: [], memoryBytes: 42, memoryHistory: [42] })
+  assert.deepEqual(plain(read(null, 42)), { cpuPercent: -1, cpuHistory: [], memoryBytes: 42, memoryHistory: [42], sampleTimes: [] })
   assert.equal(Resources.formatCpu(-1), "— CPU")
   assert.equal(Resources.formatCpu(0), "0.0% CPU")
   assert.equal(Resources.formatCpu(22.53), "22.5% CPU")
@@ -148,4 +148,25 @@ test("CPU overview uses machine capacity, groups projects and counts aliases onc
   assert.equal(Resources.cpuBreakdown(rows, {}).serverPercent, -1)
   assert.equal(Resources.cpuBreakdown([], { cores: 4, percent: 15 }).otherPercent, 15)
   assert.equal(Resources.cpuBreakdown([{ ...web, cpuPercent: 0 }], { cores: 4, percent: 0 }).serverPercent, 0)
+})
+
+test("monotonic history spans panel cadence changes and independently missing metrics", () => {
+  let prev = {}
+  function read(sampledAt, cpuPercent = 15) {
+    const raw = JSON.stringify({ ok: true, containers: { abc123def456: { sampledAt, cpuPercent, memoryBytes: 1 } } })
+    prev = Resources.parseResourcePayload(raw, 1000, prev).samples
+    return prev["docker:abc123def456"].metrics
+  }
+  read(2)
+  read(32, -1)
+  read(62)
+  const metrics = read(70)
+  assert.deepEqual(plain(metrics.sampleTimes), [2, 32, 62, 70])
+  const cpu = Resources.historyTimes(metrics.sampleTimes, metrics.cpuHistory.length)
+  assert.deepEqual(plain(cpu), [62, 70])
+  assert.equal(Resources.elapsedLabel(cpu), " · 8s")
+  assert.equal(Resources.elapsedLabel(metrics.sampleTimes), " · 1m 8s")
+  for (let i = 71; i < 110; i++) read(i)
+  assert.equal(read(110).sampleTimes.length, 30)
+  assert.deepEqual(plain(read(1).sampleTimes), [1])
 })

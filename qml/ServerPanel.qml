@@ -38,6 +38,7 @@ Item {
   })
   property bool scanning: false
   property var firewallRules: []
+  property bool firewallRulesUnreadable: false
   property bool firewallBusy: false
   property string forceStopServerId: ""
   property bool actionBusy: false
@@ -962,7 +963,9 @@ Item {
       visible: root.showFirewallRules
       scrollBarGap: root.scrollBarGap
       model: root.firewallRules
-      emptyText: "No LAN access rules yet.\nShare a server with QR to set up access."
+      emptyText: root.firewallRulesUnreadable
+        ? "Could not read UFW rules.\nPress Ctrl+R to try again."
+        : "No LAN access rules yet.\nShare a server with QR to set up access."
       header: Item {
         width: accessList.viewportWidth
         height: accessSummary.implicitHeight + Style.space(8)
@@ -972,7 +975,8 @@ Item {
           anchors.right: parent.right
           anchors.leftMargin: Style.space(8)
           anchors.rightMargin: Style.space(6)
-          text: root.firewallRules.length + " LAN access rule" + (root.firewallRules.length === 1 ? "" : "s")
+          text: root.firewallRulesUnreadable ? "LAN access status unavailable"
+            : root.firewallRules.length + " LAN access rule" + (root.firewallRules.length === 1 ? "" : "s")
           color: root.dim
           font.family: Style.font.family
           font.pixelSize: Style.font.caption

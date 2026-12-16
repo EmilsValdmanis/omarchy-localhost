@@ -32,6 +32,10 @@ disposable process with two loopback HTTP listeners. It also verifies local/LAN
 copy shortcuts, collapsible project and skip groups, CPU and RAM hover details,
 stable colors, independent Docker latency, and resource sampling history.
 The isolated runner stubs Docker so tests never connect to your daemon.
+CLI tests cover target selection with a fake shell and run the executable
+against an isolated Quickshell IPC socket with two widget instances. The latter
+stubs browser and clipboard commands and checks the QR confirmation dialog
+without authorizing any changes.
 Model and helper tests
 cover framework arguments, port selection, repository/workspace metadata, and
 bounded restart logs after the action helper has exited.

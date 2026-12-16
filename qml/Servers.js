@@ -45,6 +45,7 @@ function normalizeServer(server) {
     projectPath: String(source.projectPath || ""),
     gitBranch: String(source.gitBranch || ""),
     gitCommonDir: String(source.gitCommonDir || ""),
+    sampleTimes: source.sampleTimes || [],
     memoryBytes: Resources.validMemory(source.memoryBytes),
     memoryHistory: source.memoryHistory || [],
     cpuPercent: Resources.validCpu(source.cpuPercent),
@@ -64,12 +65,15 @@ function siteRows(server) {
       containerId: site.backend?.containerId || "",
       memoryOnly: site.backend?.memoryOnly === true,
       backendInProject: !site.backend?.memoryOnly && site.backend?.sameProject === true,
+      sampleTimes: site.sampleTimes,
       memoryBytes: site.memoryBytes,
       memoryHistory: site.memoryHistory,
       cpuPercent: site.cpuPercent,
       cpuHistory: site.cpuHistory,
       source: server.source,
       projectRoot: server.projectRoot,
+      gitBranch: server.gitBranch,
+      gitCommonDir: server.gitCommonDir,
       port: server.port,
       localUrl: site.url
     }
@@ -185,7 +189,7 @@ function panelSnapshot(servers) {
         resources.push(site)
         if (site.backendInProject) projectTargets.push(site)
       }
-      return { row: normalizeServer(site), text: searchText(site) }
+      return { row: normalizeServer(site), text: searchText(site) + " " + [server.cwd, server.projectPath].join(" ").toLowerCase() }
     })
     return { row: server, text: searchText(server), links: links }
   })

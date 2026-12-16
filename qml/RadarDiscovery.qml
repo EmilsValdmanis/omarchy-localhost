@@ -235,7 +235,7 @@ Item {
       context.probeTarget = probeCache[Discovery.probeCacheKey(context)]?.target || "/"
       if (scheme || context.sites.length || (context.process.cwdDeleted && previousIds.has(id)))
         ready.push({ context: context, scheme: scheme })
-      else details.push({ port: context.listener.port,
+      else details.push({ port: context.listener.port, pid: context.listener.pid,
         process: String(context.listener.process || context.displayName || "unknown"),
         reason: Diagnostics.REASONS.noResponse })
     }

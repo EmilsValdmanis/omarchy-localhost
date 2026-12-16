@@ -61,7 +61,7 @@ ShellRoot {
     running: true
     onTriggered: {
       var button = shell.findItem(widget, "localhostBarButton")
-      var service = shell.findItem(widget, "localhostRadarService")
+      var service = widget.radar
       var passed = button !== null && service !== null
       var main = { panelScreenName: "DP-1", opened: false }
       var second = { panelScreenName: "HDMI-A-1", opened: false }

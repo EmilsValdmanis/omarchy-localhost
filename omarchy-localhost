@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Use the Localhost bar widget's live server inventory from the terminal."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+
+class CliError(Exception):
+    pass
+
+
+def printable(value):
+    return "".join(char if char.isprintable() else "?" for char in str(value))
+
+
+def ipc(*args, timeout=5):
+    try:
+        result = subprocess.run(["omarchy-shell", "emils.localhost", *args], timeout=timeout,
+                                text=True, capture_output=True, check=False)
+    except FileNotFoundError:
+        raise CliError("omarchy-shell is missing. Run this inside Omarchy.") from None
+    except subprocess.TimeoutExpired:
+        raise CliError("Timed out contacting the Localhost widget.") from None
+    if result.returncode:
+        raise CliError("Could not reach Localhost. Check that the widget is enabled and Omarchy is running.")
+    return result.stdout.strip()
+
+
+def inventory(timeout=5):
+    try:
+        data = json.loads(ipc("status", timeout=timeout))
+        if isinstance(data, dict) and isinstance(data.get("servers"), list):
+            return data
+    except json.JSONDecodeError:
+        pass
+    raise CliError("Invalid Localhost status. Check that the widget is enabled and up to date.")
+
+
+def endpoints(servers):
+    for server in servers:
+        if server.get("localUrl"):
+            yield server
+        for site in server.get("sites", []):
+            yield {**server, "name": site["host"], "localUrl": site["url"], "lanUrl": ""}
+
+
+def describe(row):
+    fields = [f":{row['port']}", row["name"], row.get("gitBranch"), row.get("localUrl"),
+              f"PID {row['pid']}" if row.get("pid") else row.get("containerId", "")[:12], row.get("cwd")]
+    return "  ".join(printable(field) for field in fields if field)
+
+
+def by_directory(rows):
+    here = Path.cwd()
+    matches = []
+    best = -1
+    for row in rows:
+        if row.get("cwdDeleted"):
+            continue
+        for key in ("cwd", "projectRoot"):
+            path = Path(row.get(key) or "")
+            if path.is_absolute() and here.is_relative_to(path):
+                depth = len(path.parts)
+                if depth > best:
+                    best, matches = depth, [row]
+                elif depth == best:
+                    matches.append(row)
+                break
+    return matches
+
+
+def matching(data, args):
+    rows = list(endpoints(data["servers"]))
+    if args.target == ".":
+        return by_directory(rows)
+    # Rank by directory only among matches, so a nearby package can't hide a sibling.
+    select = by_directory if args.cwd else list
+    target = args.target.strip().casefold()
+    if not target:
+        raise CliError("Specify a non-empty target.")
+    port = target.removeprefix(":")
+    if port.isdecimal():
+        return select(r for r in rows if str(r["port"]) == port)
+    exact = select(r for r in rows if target.rstrip("/") == r["localUrl"].casefold().rstrip("/")
+                   or target in (r["name"].casefold(), r["name"].rsplit("/", 1)[-1].strip().casefold()))
+    return exact or select(r for r in rows if target in (
+        Path(r.get("projectRoot") or "").name.removeprefix("compose:").casefold(), r.get("gitBranch", "").casefold()))
+
+
+def choose(rows, interactive):
+    if len(rows) == 1:
+        return rows[0]
+    for i, row in enumerate(rows, 1):
+        print(f"  {i}. {describe(row)}", file=sys.stderr)
+    if not interactive or not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise CliError("Multiple matches. Specify a URL, port, hostname or use --cwd.")
+    print("Choose a server (Enter cancels): ", file=sys.stderr, end="", flush=True)
+    choice = sys.stdin.readline().strip()
+    if choice not in {str(i) for i in range(1, len(rows) + 1)}:
+        raise CliError("Canceled.")
+    return rows[int(choice) - 1]
+
+
+def show(data, port=None):
+    lines = []
+    for row in data["servers"]:
+        if port is None or row["port"] == port:
+            lines.append(describe(row))
+            lines.extend("  ↳ " + printable(site["url"]) for site in row.get("sites", []))
+    if port is not None:
+        for entry in data.get("diagnostics", []):
+            if entry["port"] == port or port in entry.get("ports", []):
+                pid = f"  PID {entry['pid']}" if entry.get("pid") else ""
+                lines.append(printable(f":{port}  {entry['process']}{pid}  skipped ({entry['reason']})"))
+    if port is not None and not lines:
+        raise CliError(data.get("scanError") or f"No detected listener on :{port}.")
+    if data.get("scanError"):
+        lines.append("Scan error: " + printable(data["scanError"]))
+    return "\n".join(lines) or "No servers detected."
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    listing = commands.add_parser("list", help="list detected servers and proxy sites")
+    listing.add_argument("--json", action="store_true", help="print the complete widget status as JSON")
+    commands.add_parser("watch", help="print the server list whenever it changes")
+    who = commands.add_parser("who", help="show owners of a port, including skipped listeners")
+    who.add_argument("port", type=int)
+    for name, help_text in (("open", "open in a browser"), ("copy", "copy the local URL"),
+                            ("qr", "share via the widget's LAN QR dialog"),
+                            ("wait", "wait for discovery and print the local URL")):
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("target", nargs="?", default=".", help="name, branch, port, URL, hostname or . (current project)")
+        command.add_argument("--cwd", action="store_true", help="restrict matches to the current project")
+        if name == "wait":
+            command.add_argument("--timeout", type=int, default=30, help="seconds to wait (default 30)")
+    args = parser.parse_args()
+    if args.command == "who" and not 1 <= args.port <= 65535:
+        parser.error("port must be between 1 and 65535")
+    if args.command == "wait" and not 1 <= args.timeout <= 86400:
+        parser.error("timeout must be between 1 and 86400 seconds")
+    return args
+
+
+def main():
+    args = parse_args()
+    if args.command == "watch":
+        last = None
+        while True:
+            current = show(inventory())
+            if last != current:
+                print(current, flush=True)
+                last = current
+            time.sleep(2)
+    if args.command in ("list", "who"):
+        data = inventory()
+        if args.command == "list" and args.json:
+            print(json.dumps(data))
+        else:
+            print(show(data, getattr(args, "port", None)))
+        return
+
+    waiting = args.command == "wait"
+    deadline = time.monotonic() + (args.timeout if waiting else 5)
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise CliError(f"Timed out waiting for {args.target}.")
+        data = inventory(min(remaining, 5))
+        rows = matching(data, args)
+        if rows:
+            break
+        if not waiting:
+            raise CliError(data.get("scanError") or f"No matching server for {args.target}. Try 'omarchy-localhost list'.")
+        time.sleep(max(0, min(1, deadline - time.monotonic())))
+    if args.command == "qr":
+        rows = [row for row in rows if row.get("lanUrl")]
+        if not rows:
+            raise CliError("LAN sharing is unavailable for this server. Check its bind address and LAN interface.")
+    row = choose(rows, not waiting)
+    if waiting:
+        print(row["localUrl"])
+        return
+    url = row.get("lanUrl") if args.command == "qr" else row["localUrl"]
+    result = ipc("request", args.command, row["id"], url)
+    if result != "ok":
+        raise CliError(result or "Widget rejected the request. Check that the plugin is up to date.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (CliError, OSError) as error:
+        sys.exit("omarchy-localhost: " + printable(error))
+    except KeyboardInterrupt:
+        sys.exit(130)

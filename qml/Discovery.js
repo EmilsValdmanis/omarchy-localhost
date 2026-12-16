@@ -251,7 +251,7 @@ function classifyListeners(listeners, processCache, ignoredPorts, alwaysIncludeP
     }
     var reason = !process || !process.cwd ? Diagnostics.REASONS.metadataUnavailable
       : candidateRejectionReason(listener, process, info, ignoredPorts, alwaysIncludePorts, portsByPid[listener.pid])
-    if (reason) diagnostics.push({ port: listener.port,
+    if (reason) diagnostics.push({ port: listener.port, pid: listener.pid,
       process: String(listener.process || (process && process.command) || "unknown"), reason: reason })
     else contexts.push({ listener: listener, process: process, framework: info.framework })
   }
@@ -496,6 +496,9 @@ function serverFromContext(context, scheme, lanRoute, lanInterfaces) {
   var loopbackBound = listener.addresses.some(Network.isLoopback)
   var wildcardBound = listener.addresses.some(Network.isUnspecified)
   var localHost = loopbackBound || wildcardBound ? "localhost" : (lanHost || "localhost")
+  // localhost need not resolve to a service bound to a different 127/8 address.
+  var probeHost = Network.probeHost(listener.addresses)
+  if (Network.isLoopback(probeHost) && probeHost !== "127.0.0.1" && probeHost !== "::1") localHost = probeHost
   var projectRoot = (process.project && process.project.root) || process.cwd || context.projectRoot || contextId(context)
   return {
     id: contextId(context),
