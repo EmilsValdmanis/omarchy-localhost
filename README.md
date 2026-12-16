@@ -7,7 +7,7 @@ your browser, see what’s using CPU and RAM, or scan a QR code to try a change 
 phone. Localhost discovers native HTTP and HTTPS servers and published Docker
 ports automatically.
 
-![Localhost filters dev servers by Git branch, selects Storybook, and displays a QR code for phone sharing](preview.gif)
+![Localhost finds the checkout branch on port 3002 and shares the web app with a phone using a QR code](preview.gif)
 
 Preview theme and wallpaper by Erik Johansson. [Motion Blur](https://github.com/erikrjohansson/omarchy-motion-blur-theme) · [Credits](THIRD_PARTY_NOTICES.md)
 
