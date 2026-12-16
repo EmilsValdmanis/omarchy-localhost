@@ -77,16 +77,20 @@ search, folding, selection and RAM updates. It also counts memory summary
 changes during ten samples with the panel closed. Rendering and discovery
 are outside these measurements.
 
-## Preview image
+## Animated preview
 
-Regenerate the shared marketplace and README preview after UI changes:
+Regenerate the shared marketplace and README preview after UI changes.
 
 ```bash
-python3 tests/run_qml.py --previews
+python3 tests/run_qml.py --gif
 ```
 
-This renders a single 1600×900 `preview.png` with a concise feature list, the
-actual panel, and a smaller QR card. It uses fixed demo data, the installed
+The command uses FFmpeg to encode `preview.gif`, a 1280×720 loop of branch
+search, keyboard selection and QR sharing. The existing `--previews` flag
+also generates this GIF. Keep the first frame readable as a still for the
+marketplace grid.
+
+The preview uses the actual panel, fixed demo data, the installed
 [Motion Blur](https://github.com/erikrjohansson/omarchy-motion-blur-theme)
 palette and wedge-car wallpaper by Erik Johansson, iA Writer Quattro, and JetBrains
 Mono. The theme is read from `~/.config/omarchy/themes/motion-blur` (respecting
@@ -95,9 +99,10 @@ Keep the preview credit and [third-party notices](THIRD_PARTY_NOTICES.md) with t
 
 Set `LOCALHOST_PREVIEW_THEME` to another theme directory,
 `LOCALHOST_PREVIEW_WALLPAPER` to an image path, or `LOCALHOST_PREVIEW_DIR` to
-save elsewhere. The preview QR retains its Rick Astley easter egg. Rendering
-uses an isolated Quickshell instance and leaves the desktop theme unchanged. Inspect
-the image before committing; its composition lives in `tests/qml/previews.qml`.
+save elsewhere. The preview QR retains the Rick Astley easter egg. Rendering
+uses an isolated Quickshell instance and leaves the desktop theme unchanged.
+Inspect the GIF before committing. The fixtures and keyboard sequence
+live in `tests/qml/previews.qml` and the animated layout in `tests/qml/Marketplace.qml`.
 
 ## Pull requests
 
