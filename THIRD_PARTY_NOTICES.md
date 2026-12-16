@@ -2,7 +2,7 @@
 
 ## Motion Blur theme and wallpaper
 
-`preview.png` uses the colors and wallpaper from
+`preview.gif` uses the colors and wallpaper from
 [Motion Blur by Erik Johansson](https://github.com/erikrjohansson/omarchy-motion-blur-theme).
 The original theme assets are read from the installed theme when generating
 this preview. Their MIT license is retained below.
@@ -33,7 +33,7 @@ SOFTWARE.
 
 ## Omarchy logo
 
-The Omarchy logo in `preview.png` is rendered with the installed Omarchy icon
+The Omarchy logo in `preview.gif` is rendered with the installed Omarchy icon
 font. Upstream: [Omarchy](https://github.com/omacom/omarchy).
 
 ```text
