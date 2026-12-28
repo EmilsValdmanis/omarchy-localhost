@@ -27,6 +27,26 @@ Start your dev server as usual, then click the Localhost icon on the right side
 of the bar. The icon appears when a server is detected. To keep it visible
 between projects, enable **Show when no servers are running** in the plugin settings.
 
+## Customize Localhost
+
+Click the gear beside Refresh or press `Ctrl+,` to open **Settings**.
+Changes save immediately and apply across monitors. Press `Esc` to go back.
+
+Under **Resources**, CPU and RAM each have three independent switches.
+**Overview** controls the bar above the server list. **Per-server values**
+and **Per-server charts** control the numbers and graphs in each row.
+Turn off all six switches to stop resource sampling.
+
+You can also change the bar icon and count, project grouping, refresh interval,
+Docker and proxy discovery, LAN sharing and QR firewall prompts. Turning off
+LAN sharing hides LAN links and disables QR sharing in Localhost. Your servers
+keep their existing network bindings. You can still remove firewall rules
+under **Access**.
+
+**Reset to defaults** resets only the options on this page. Skipped services,
+port rules and the LAN interface stay as configured. Edit port ranges and the
+LAN interface in Omarchy's plugin settings.
+
 ## Find a server
 
 Servers are grouped by project. When you run two worktrees of the same

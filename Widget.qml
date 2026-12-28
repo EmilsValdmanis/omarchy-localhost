@@ -11,6 +11,7 @@ import "shared" as Shared
 import "qml/Actions.js" as Actions
 import "qml/Diagnostics.js" as Diagnostics
 import "qml/Paths.js" as Paths
+import "qml/Preferences.js" as Preferences
 import "qml/Ports.js" as Ports
 import "qml/Sources.js" as Sources
 
@@ -26,11 +27,12 @@ BarWidget {
   Component.onDestruction: Shared.Localhost.detach(root)
 
   readonly property int serverCount: radar?.serverCount || 0
+  readonly property var preferences: Preferences.read(settings)
   // Keep the existing setting key so saved preferences survive the badge removal.
-  readonly property bool showServerCount: setting("showCountBadge", true)
+  readonly property bool showServerCount: preferences.showCountBadge
   readonly property string countLabel: showServerCount && serverCount > 0 ? String(serverCount) : ""
   readonly property string glyph: "\uf0ac"
-  readonly property bool showWhenEmpty: setting("showWhenEmpty", false)
+  readonly property bool showWhenEmpty: preferences.showWhenEmpty
   readonly property var includedPorts: Ports.parsePortSet(radar?.alwaysIncludePorts || "")
   readonly property bool hasManagedSkippedPorts: {
     return !!radar && radar.diagnostics.some(function(entry) {
@@ -40,7 +42,8 @@ BarWidget {
   readonly property bool opened: card.open
   readonly property string panelScreenName: Screen.name
 
-  visible: serverCount > 0 || showWhenEmpty || hasManagedSkippedPorts || radar?.actionName === "restart" || !!radar?.failedRestart
+  visible: panel.showSettings || serverCount > 0 || showWhenEmpty || hasManagedSkippedPorts
+    || radar?.actionName === "restart" || !!radar?.failedRestart
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
@@ -95,6 +98,7 @@ BarWidget {
   }
 
   function showQr(server) {
+    if (!preferences.enableLanSharing) return
     card.open = false
     var payload = JSON.stringify({ name: server.name, url: server.lanUrl })
     Qt.callLater(function() {
@@ -103,12 +107,12 @@ BarWidget {
   }
 
   function openQr(server) {
-    if (!server) return
+    if (!server || !preferences.enableLanSharing) return
     if (!server.lanAvailable) {
       showNotice("Bind the server to 0.0.0.0 to share it over the LAN", true)
       return
     }
-    firewall.requestQr(server, setting("authorizeFirewallForQr", true))
+    firewall.requestQr(server, preferences.authorizeFirewallForQr)
   }
 
   // Only dispatch against a current discovery result. A recycled port or a
@@ -306,6 +310,10 @@ BarWidget {
       id: panel
       anchors.fill: parent
       panelActive: card.open
+      preferences: root.preferences
+      onPreferencesRequested: function(changes) {
+        root.savePreferences(Object.assign({}, root.settings, changes), "panel")
+      }
       servers: root.radar?.servers || []
       systemCpu: root.radar?.systemCpu || ({})
       systemMemory: root.radar?.systemMemory || ({})
@@ -355,7 +363,8 @@ BarWidget {
       onProjectStopCanceled: function(message) { root.showNotice(message, true) }
       onForceStopRequested: function(server) { root.radar.forceStop(server) }
       onFirewallAuthorizationConfirmed: function(server) {
-        firewall.authorize(server)
+        if (root.preferences.enableLanSharing && root.preferences.authorizeFirewallForQr) firewall.authorize(server)
+        else firewall.cancelAuthorization()
       }
       onFirewallAuthorizationCanceled: firewall.cancelAuthorization()
       onFirewallRemovalConfirmed: function(rule) { firewall.remove(rule) }

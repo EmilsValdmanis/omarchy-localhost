@@ -61,6 +61,12 @@ ShellRoot {
       radar.publishResources()
       compare(second.item.serverCount, 1)
       var server = JSON.parse(runCli(["list", "--json"])).servers[0]
+      first.item.settings = { includeDocker: false, showWhenEmpty: true, enableLanSharing: false }
+      verify(!radar.servers[0].lanAvailable)
+      compare(JSON.parse(runCli(["list", "--json"])).servers[0].lanUrl, "")
+      verify(second.item.requestEndpoint("qr", server.id, server.lanUrl) !== "ok")
+      first.item.settings = { includeDocker: false, showWhenEmpty: true }
+      compare(radar.servers[0].lanUrl, server.lanUrl)
       compare(server.gitBranch, "checkout")
       compare(server.cwd, "/tmp/example")
       verify(first.item.requestEndpoint("open", server.id, "https://example.org") !== "ok")
