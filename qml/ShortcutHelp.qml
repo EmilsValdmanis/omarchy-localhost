@@ -109,6 +109,7 @@ ColumnLayout {
             ["Activate Stop all", "Space  ·  Enter"],
             ["Leave Stop all", "←  ·  h  ·  Esc"],
             ["Panel"],
+            ["Settings", "Ctrl+,"],
             ["Refresh servers", "Ctrl+R"],
             ["Toggle this reference", "?"],
             ["Scroll this reference", "↑ ↓  ·  j k  ·  PgUp PgDn"],

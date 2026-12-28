@@ -12,10 +12,12 @@ Item {
   id: row
   required property int index
   required property var server
+  required property var preferences
   property bool selected: false
   property bool lastSite: false
   property color foreground: Theme.Color.foreground
   property color memoryColor: Theme.Color.accent
+  readonly property int valueWidth: Math.max(Style.space(66), Style.font.caption * 6)
   readonly property color dim: Qt.darker(foreground, 1.4)
   readonly property color guideColor: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.22)
   readonly property int guideThickness: Math.max(1, Style.spacing.hairline)
@@ -31,6 +33,13 @@ Item {
   component ResourceLine: RowLayout {
     id: line
     required property bool cpu
+    readonly property bool showValue: cpu ? row.preferences.showCpuValue : row.preferences.showMemoryValue
+    readonly property bool showChart: cpu ? row.preferences.showCpuChart : row.preferences.showMemoryChart
+    readonly property bool shown: showValue || showChart
+    visible: shown
+    Layout.alignment: Qt.AlignRight
+    Layout.rightMargin: !showValue && (row.preferences.showCpuValue || row.preferences.showMemoryValue)
+      ? row.valueWidth + spacing : 0
     required property var samples
     required property string value
     required property bool available
@@ -39,6 +48,7 @@ Item {
     spacing: Style.space(9)
 
     ResourceSparkline {
+      visible: line.showChart
       objectName: line.cpu ? "cpuSparkline" : "memorySparkline"
       Layout.preferredWidth: Style.space(62)
       Layout.preferredHeight: Style.space(14)
@@ -48,8 +58,9 @@ Item {
       lineColor: line.cpu ? row.dim : row.memoryColor
     }
     Text {
+      visible: line.showValue
       objectName: line.cpu ? "serverCpu" : "serverMemory"
-      Layout.preferredWidth: Math.max(Style.space(66), Style.font.caption * 6)
+      Layout.preferredWidth: row.valueWidth
       textFormat: Text.PlainText
       text: line.value
       color: line.available ? row.foreground : row.dim
@@ -61,7 +72,7 @@ Item {
     HoverHandler { id: resourceHover }
     PanelToolTip {
       visible: resourceHover.hovered
-      text: line.tip + Resources.elapsedLabel(line.times)
+      text: line.tip + (line.showChart ? Resources.elapsedLabel(line.times) : "")
     }
   }
 
@@ -208,11 +219,13 @@ Item {
       }
     }
 
-    Column {
-      visible: !row.server.siteLink || !!row.server.containerId
+    ColumnLayout {
+      visible: (!row.server.siteLink || !!row.server.containerId)
+        && (cpuLine.shown || memoryLine.shown)
       spacing: Style.space(1)
 
       ResourceLine {
+        id: cpuLine
         cpu: true
         samples: row.server.cpuHistory
         value: Resources.formatCpu(row.server.cpuPercent)
@@ -220,11 +233,12 @@ Item {
         tip: available ? "Recent CPU usage · 100% is one full core" : "Waiting for CPU samples"
       }
       ResourceLine {
+        id: memoryLine
         cpu: false
         samples: row.server.memoryHistory
         value: Resources.formatMemory(row.server.memoryBytes)
         available: row.server.memoryBytes >= 0
-        tip: available ? "Recent server RAM · last " + samples.length + " samples" : "RAM usage unavailable"
+        tip: !available ? "RAM usage unavailable" : showChart ? "Recent server RAM · last " + samples.length + " samples" : "Server RAM usage"
       }
     }
 

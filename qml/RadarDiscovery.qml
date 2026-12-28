@@ -10,6 +10,7 @@ Item {
 
   property string source: "process"
   property bool discoveryEnabled: true
+  property bool discoverProxySites: true
   property int intervalSec: 2
   property int currentUid: -1
   property string helperPath: ""
@@ -104,7 +105,7 @@ Item {
       pendingDiagnostics = classified.diagnostics
     }
     candidateCount = pendingContexts.length
-    if (source === "docker") resolveProxySites()
+    if (source === "docker" && discoverProxySites) resolveProxySites()
     else prepareProbes()
   }
 
@@ -149,7 +150,7 @@ Item {
   }
 
   function prepareProbes() {
-    if (source === "docker") {
+    if (source === "docker" && discoverProxySites) {
       let sites = {}
       for (let id in siteCache) sites[id] = siteCache[id].sites
       pendingContexts = pendingContexts.concat(Discovery.proxySiteContexts(pendingContexts, sites))
@@ -200,7 +201,7 @@ Item {
       let key = Discovery.probeCacheKey(probe.context)
       // Keep the confirmed protocol even if a later fallback command fails to start.
       if (Discovery.browserResponse(statuses[i])) pendingSchemes[Discovery.contextId(probe.context)] = probe.scheme
-      if (result.retry) retry.push(result.retry)
+      if (result.retry && (!probe.context.parentId || discoverProxySites)) retry.push(result.retry)
       else if (result.scheme) {
         pendingSchemes[Discovery.contextId(probe.context)] = result.scheme
         nextCache[key] = Object.assign(result, { expiresAt: now + 60000 })
@@ -220,7 +221,7 @@ Item {
     var details = pendingDiagnostics.slice()
     var sitesByParent = {}
     for (let site of pendingContexts) {
-      let scheme = site.parentId ? pendingSchemes[site.id] : ""
+      let scheme = discoverProxySites && site.parentId ? pendingSchemes[site.id] : ""
       if (!scheme) continue
       if (!sitesByParent[site.parentId]) sitesByParent[site.parentId] = []
       sitesByParent[site.parentId].push({ host: site.siteHost, url: Discovery.siteUrl(site, scheme), backend: site.backend })
@@ -256,6 +257,16 @@ Item {
     if (scanQueued) { scanQueued = false; Qt.callLater(scan) }
   }
 
+  onDiscoverProxySitesChanged: {
+    if (!discoverProxySites) {
+      siteCache = {}
+      readyContexts = readyContexts.filter(entry => !!entry.scheme).map(function(entry) {
+        return { scheme: entry.scheme, context: Object.assign({}, entry.context, { sites: [] }) }
+      })
+      resultsChanged()
+    }
+    scan()
+  }
   onDiscoveryEnabledChanged: {
     if (discoveryEnabled) scan()
     else { readyContexts = []; diagnostics = []; warnings = []; resultsChanged() }
@@ -302,8 +313,9 @@ Item {
   CommandProcess {
     id: siteProcess
     onCompleted: function(exitCode) {
-      if (root.discoveryEnabled) root.cacheProxySites(exitCode === 0 ? output : "")
-      else root.finishScan()
+      if (!root.discoveryEnabled) root.finishScan()
+      else if (!root.discoverProxySites) root.prepareProbes()
+      else root.cacheProxySites(exitCode === 0 ? output : "")
     }
   }
   CommandProcess {

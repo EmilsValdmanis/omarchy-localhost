@@ -9,6 +9,7 @@ import qs.Ui
 import "Actions.js" as Actions
 import "Diagnostics.js" as Diagnostics
 import "ListModelSync.js" as ListModelSync
+import "Preferences.js" as Preferences
 import "ProjectList.js" as ProjectList
 import "Resources.js" as Resources
 import "Servers.js" as Servers
@@ -16,6 +17,7 @@ import "Sources.js" as Sources
 
 Item {
   id: root
+  objectName: "serverPanel"
 
   property var servers: []
   property var systemCpu: ({})
@@ -45,7 +47,9 @@ Item {
   property string stoppingProjectRoot: ""
 
   property string query: ""
-  property bool groupByProject: true
+  property var preferences: Preferences.defaults
+  readonly property bool groupByProject: preferences.groupByProject
+  signal preferencesRequested(var changes)
   property var groups: ({})
   property var collapsedProjects: ({})
   property var filteredCollapsedProjects: ({})
@@ -64,13 +68,19 @@ Item {
     { value: "dev", label: "Dev ports", icon: "\uf121" },
     { value: "lan", label: "LAN ready", icon: "\uf1e0" },
     { value: "docker", label: "Docker", icon: "\uf308" }
-  ]
+  ].filter(option => (option.value !== "lan" || preferences.enableLanSharing)
+    && (option.value !== "docker" || preferences.includeDocker))
+  onPortFilterOptionsChanged: {
+    if (!portFilterOptions.some(option => option.value === portFilter)) portFilter = "all"
+  }
   readonly property TextField searchField: searchLoader.item as TextField
   readonly property bool searchMode: !!searchField && searchField.activeFocus
   property int selectedIndex: 0
   property int selectedActionIndex: 0
   property bool showActionHint: false
-  property bool showShortcuts: false
+  property string subpage: ""
+  readonly property bool showShortcuts: subpage === "shortcuts"
+  readonly property bool showSettings: subpage === "settings"
   property bool returnToSearch: false
   property bool showFirewallRules: false
   property bool showDiagnostics: false
@@ -109,7 +119,9 @@ Item {
   readonly property int panelWidth: Style.space(460)
   property int serverCount: 0
   property int resultCount: 0
-  readonly property var actionOrder: Actions.orderFor(currentServer)
+  readonly property var actionOrder: preferences.enableLanSharing ? Actions.orderFor(currentServer)
+    : Actions.orderFor(currentServer).filter(action => action !== Actions.ACTIONS.qr)
+  onActionOrderChanged: normalizeSelectedAction()
   readonly property var currentServer: selectedServer()
   readonly property int projectCount: Object.keys(groups).length
   readonly property real scrollBarGap: Style.space(2)
@@ -120,7 +132,8 @@ Item {
   property var memoryStats: Resources.memoryBreakdown([], {})
 
   implicitWidth: panelWidth
-  implicitHeight: shortcutPage.item ? (shortcutPage.item as Item).implicitHeight : panelLayout.implicitHeight
+  implicitHeight: settingsPage.item ? (settingsPage.item as Item).implicitHeight
+    : shortcutPage.item ? (shortcutPage.item as Item).implicitHeight : panelLayout.implicitHeight
 
   function footerHint() {
     if (showDiagnostics) return "Skipped ports · Esc back"
@@ -146,14 +159,17 @@ Item {
     return "Enter opens " + currentServer.localUrl
   }
 
-  function toggleShortcuts() {
-    if (confirmDialog.opened || portFilterDropdown.popupOpen || !panelActive) return
+  function toggleSettings() { togglePage("settings") }
+  function toggleShortcuts() { togglePage("shortcuts") }
+
+  function togglePage(page) {
+    if ((subpage && subpage !== page) || confirmDialog.opened || portFilterDropdown.popupOpen || !panelActive) return
     pendingVimPrefix = ""
     showActionHint = false
     projectStopSelected = false
-    if (!showShortcuts) returnToSearch = searchMode
-    showShortcuts = !showShortcuts
-    if (!showShortcuts && returnToSearch) beginSearch()
+    if (!subpage) returnToSearch = searchMode
+    subpage = subpage ? "" : page
+    if (!subpage && returnToSearch) beginSearch()
     else keyCatcher.forceActiveFocus()
   }
 
@@ -402,6 +418,7 @@ Item {
   }
 
   function actionEnabled(actionIndex, server) {
+    if (!preferences.enableLanSharing && (actionIndex === Actions.ACTIONS.copyLan || actionIndex === Actions.ACTIONS.qr)) return false
     return Actions.actionEnabled(actionIndex, server, actionBusy)
   }
 
@@ -650,6 +667,12 @@ Item {
       event.accepted = true
       return
     }
+    if (showSettings) {
+      if (event.key === Qt.Key_Escape) toggleSettings()
+      else (settingsPage.item as SettingsPage).handleKey(event)
+      event.accepted = true
+      return
+    }
     if (showShortcuts) {
       if (event.key === Qt.Key_Escape) toggleShortcuts()
       else (shortcutPage.item as ShortcutHelp).scroll(event.key)
@@ -761,7 +784,7 @@ Item {
       }
     } else {
       portFilterDropdown.close()
-      showShortcuts = false
+      subpage = ""
       if (pendingProject) cancelPendingAction()
     }
   }
@@ -784,8 +807,14 @@ Item {
   ListModel { id: skippedModel }
 
   Shortcut {
+    sequence: "Ctrl+,"
+    enabled: root.panelActive && !root.showShortcuts && !confirmDialog.opened && !portFilterDropdown.popupOpen
+    onActivated: root.toggleSettings()
+  }
+
+  Shortcut {
     sequence: "Ctrl+L"
-    enabled: root.panelActive && !root.showShortcuts && !!root.failedRestart && !confirmDialog.opened && !portFilterDropdown.popupOpen
+    enabled: root.panelActive && !root.showShortcuts && !root.showSettings && !!root.failedRestart && !confirmDialog.opened && !portFilterDropdown.popupOpen
     onActivated: root.openRestartLogRequested(root.failedRestart.logPath)
   }
 
@@ -799,7 +828,7 @@ Item {
 
   ColumnLayout {
     id: panelLayout
-    visible: !root.showShortcuts
+    visible: !root.showShortcuts && !root.showSettings
     anchors.fill: parent
     spacing: Style.space(6)
 
@@ -843,17 +872,26 @@ Item {
         Item { Layout.fillWidth: true }
       }
 
-      Button {
-        objectName: "refreshServers"
+      component HeaderButton: Button {
         Layout.preferredHeight: viewTabs.implicitHeight
         Layout.preferredWidth: viewTabs.implicitHeight
         fontSize: Style.font.caption
         horizontalPadding: Style.space(8)
         verticalPadding: Style.space(7)
-        iconText: "\uf2f9"
-        tooltipText: "Refresh servers (Ctrl+R)"
         foreground: root.foreground
         focusable: true
+      }
+      HeaderButton {
+        objectName: "showSettings"
+        iconText: "\uf013"
+        tooltipText: "Settings (Ctrl+,)"
+        Accessible.name: "Settings"
+        onClicked: root.toggleSettings()
+      }
+      HeaderButton {
+        objectName: "refreshServers"
+        iconText: "\uf2f9"
+        tooltipText: "Refresh servers (Ctrl+R)"
         Accessible.name: "Refresh servers"
         onClicked: root.refreshRequested()
       }
@@ -894,7 +932,9 @@ Item {
     }
 
     ResourceOverview {
-      visible: !root.showFirewallRules && !root.showDiagnostics
+      showCpu: root.preferences.showCpuOverview
+      showMemory: root.preferences.showMemoryOverview
+      visible: (showCpu || showMemory) && !root.showFirewallRules && !root.showDiagnostics
       Layout.fillWidth: true
       compact: root.height < Style.space(340)
       panelActive: root.panelActive
@@ -930,7 +970,7 @@ Item {
         Accessible.name: "Group by project"
         Accessible.checkable: true
         Accessible.checked: root.groupByProject
-        onClicked: { root.groupByProject = !root.groupByProject; root.focusNavigation() }
+        onClicked: { root.preferencesRequested({ groupByProject: !root.groupByProject }); root.focusNavigation() }
       }
     }
 
@@ -965,7 +1005,8 @@ Item {
       model: root.firewallRules
       emptyText: root.firewallRulesUnreadable
         ? "Could not read UFW rules.\nPress Ctrl+R to try again."
-        : "No LAN access rules yet.\nShare a server with QR to set up access."
+        : "No LAN access rules yet." + (root.preferences.enableLanSharing && root.preferences.authorizeFirewallForQr
+          ? "\nShare a server with QR to set up access." : "")
       header: Item {
         width: accessList.viewportWidth
         height: accessSummary.implicitHeight + Style.space(8)
@@ -1161,6 +1202,7 @@ Item {
           Component {
             id: serverRowComponent
             ServerRow {
+              preferences: root.preferences
               index: entryDelegate.serverIndex
               server: entryDelegate.serverData
               selected: entryDelegate.selected
@@ -1330,6 +1372,18 @@ Item {
   }
 
   Loader {
+    id: settingsPage
+    anchors.fill: parent
+    active: root.showSettings
+    sourceComponent: SettingsPage {
+      preferences: root.preferences
+      errorMessage: root.noticeUrgent ? root.notice : ""
+      onChanged: changes => root.preferencesRequested(changes)
+      onDismissed: root.toggleSettings()
+    }
+  }
+
+  Loader {
     id: shortcutPage
     anchors.fill: parent
     active: root.showShortcuts
@@ -1340,7 +1394,7 @@ Item {
 
   ConfirmDialog {
     id: confirmDialog
-    onOpenedChanged: if (opened) root.showShortcuts = false
+    onOpenedChanged: if (opened) root.subpage = ""
     objectName: "actionConfirmation"
     anchors.fill: parent
     z: 100

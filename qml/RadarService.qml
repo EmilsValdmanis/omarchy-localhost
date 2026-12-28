@@ -14,6 +14,9 @@ Item {
   property int refreshIntervalSec: 2
   property bool panelActive: false
   property bool includeDocker: true
+  property bool discoverProxySites: true
+  property bool enableLanSharing: true
+  property bool resourcesEnabled: true
   property string ignoredPorts: ""
   property var skippedServices: ({})
   // The shell replaces the whole settings object even for unrelated bar changes.
@@ -113,11 +116,21 @@ Item {
   }
 
   function publishResources() {
-    servers = catalog.map(function(server) { return Servers.withResources(server, resourceByKey) })
+    servers = catalog.map(function(server) {
+      let row = Servers.withResources(server, resourceByKey)
+      if (!enableLanSharing) {
+        row.lanAvailable = false
+        row.lanUrl = ""
+        row.lanInterface = ""
+        row.lanSubnet = ""
+      }
+      return row
+    })
   }
 
   function publishWarnings() {
-    var messages = dependencyWarnings.concat(routeWarning ? [routeWarning] : [],
+    if (!nativeDiscovery || !dockerDiscovery) return
+    var messages = dependencyWarnings.concat(enableLanSharing && routeWarning ? [routeWarning] : [],
       resourceWarning ? [resourceWarning] : [], nativeDiscovery.warnings, includeDocker ? dockerDiscovery.warnings : [])
     var unique = Array.from(new Set(messages))
     if (!arraysEqual(warnings, unique)) warnings = unique
@@ -130,7 +143,7 @@ Item {
   }
 
   function sampleResources(force, source) {
-    if (currentUid < 0) return
+    if (!resourcesEnabled || currentUid < 0) return
     var now = Date.now()
     var pids = new Set()
     var containers = new Set()
@@ -177,7 +190,7 @@ Item {
   }
 
   function finishResourceSample(raw, docker, exitCode) {
-    if (docker && !includeDocker) return
+    if (!resourcesEnabled || (docker && !includeDocker)) return
     var parsed = Resources.parseResourcePayload(raw, currentUid, resourceByKey)
     var successful = exitCode === 0 && parsed.ok
     var source = docker ? "docker" : "process"
@@ -302,6 +315,22 @@ Item {
     }
   }
 
+  onEnableLanSharingChanged: {
+    publishResources()
+    publishWarnings()
+  }
+  onResourcesEnabledChanged: {
+    if (resourcesEnabled) sampleResources(true)
+    else {
+      resourceRescanQueued = dockerResourceRescanQueued = false
+      resourceByKey = {}
+      systemCpu = {}
+      systemMemory = { totalBytes: -1, availableBytes: -1 }
+      resourceWarning = ""
+      publishResources()
+      publishWarnings()
+    }
+  }
   onPanelActiveChanged: if (panelActive) sampleResources(true)
   onSelectedLanInterfaceChanged: if (!ipProcess.busy) ipProcess.start()
 
@@ -327,6 +356,7 @@ Item {
     objectName: "dockerDiscovery"
     source: "docker"
     discoveryEnabled: root.includeDocker
+    discoverProxySites: root.discoverProxySites
     currentUid: root.currentUid
     helperPath: root.helperPath
     intervalSec: root.dockerDiscoveryIntervalSec
@@ -336,7 +366,7 @@ Item {
   }
   Timer {
     interval: root.nativeResourceIntervalMs
-    running: root.currentUid >= 0
+    running: root.resourcesEnabled && root.currentUid >= 0
     repeat: true
     onTriggered: root.sampleResources(false)
   }

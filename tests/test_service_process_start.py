@@ -156,6 +156,7 @@ ShellRoot {
       compare(widget.settings.ignoredPorts, "3000-3010")
       compare(widget.noticeUrgent, false)
       verify(widget.notice.indexOf("Checking :3005") === 0)
+      widget.settings = settingsApi.saved
       settingsApi.accepted = false
       widget.setPortIncluded(8000, false)
       compare(settingsApi.calls, 2)
@@ -175,10 +176,23 @@ ShellRoot {
       widget.setServiceSkipped("native:test", "atlas / storybook", "/work/atlas", true)
       compare(settingsApi.saved.skippedServices["native:test"].cwd, "/work/atlas")
       widget.settings = settingsApi.saved
+      var panel = findChild(widget, "serverPanel")
+      panel.preferencesRequested({ showCpuOverview: false, showMemoryOverview: false,
+        showCpuValue: false, showMemoryValue: false, showCpuChart: false, showMemoryChart: false })
+      compare(settingsApi.saved.ignoredPorts, "3000-3004,3006-3010")
+      compare(settingsApi.saved.skippedServices["native:test"].cwd, "/work/atlas")
+      widget.settings = settingsApi.saved
+      verify(!widget.radar.resourcesEnabled)
+      verify(!panel.preferences.showCpuChart)
+      panel.preferencesRequested({ showMemoryChart: true })
+      widget.settings = settingsApi.saved
+      verify(widget.radar.resourcesEnabled)
+      verify(!panel.preferences.showCpuChart && panel.preferences.showMemoryChart)
       widget.setServiceSkipped("native:test", "atlas / storybook", "", false)
-      compare(Object.keys(settingsApi.saved.skippedServices).length, 0)
-      compare(settingsApi.saved.alwaysIncludePorts, "")
-      compare(settingsApi.saved.ignoredPorts, "3000-3010")
+      widget.settings = settingsApi.saved
+      compare(Object.keys(widget.settings.skippedServices).length, 0)
+      compare(widget.settings.alwaysIncludePorts, "3005")
+      compare(widget.settings.ignoredPorts, "3000-3004,3006-3010")
     }
     onCompletedChanged: if (completed) console.log("HOST_SETTINGS_RESULT " + JSON.stringify({
       tests: 1, failed: qtest_results.failCount, skipped: qtest_results.skipCount

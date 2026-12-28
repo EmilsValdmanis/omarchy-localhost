@@ -35,6 +35,7 @@ ShellRoot {
 
       Component { id: panelComponent; PluginUi.ServerPanel {
         width: 500; height: 560
+        onPreferencesRequested: changes => preferences = Object.assign({}, preferences, changes)
         systemCpu: ({ cores: 8, percent: 32 })
         systemMemory: ({ totalBytes: 16 * 1073741824, availableBytes: 4 * 1073741824 })
       } }
@@ -89,7 +90,8 @@ ShellRoot {
         originalFontSize = Style.fontBaseSize
         failuresBefore = qtest_results.failCount
         servers = fixtures(50)
-        panel = createTemporaryObject(panelComponent, tests, { servers: servers.slice(), groupByProject: false })
+        panel = createTemporaryObject(panelComponent, tests, { servers: servers.slice() })
+        panel.preferencesRequested({ groupByProject: false })
         check(panel !== null)
         list = findChild(panel, "serverList")
         check(list !== null)
@@ -1045,6 +1047,92 @@ ShellRoot {
         tryCompare(panel.keyboardFocusTarget, "activeFocus", true)
       }
 
+      function test_independent_resource_preferences_and_reset() {
+        panel.height = 680
+        function click(name) {
+          var button = findChild(panel, name)
+          check(button && button.visible && button.enabled, name)
+          mouseClick(button, button.width / 2, button.height / 2)
+        }
+        click("showSettings")
+        tryCompare(panel, "showSettings", true)
+        settled()
+        click("showMemoryOverview")
+        click("showCpuChart")
+        click("showMemoryValue")
+        click("increaseInterval")
+        equal(panel.preferences.refreshIntervalSec, 3)
+        click("includeDocker")
+        check(!findChild(panel, "discoverProxySites").enabled)
+        click("enableLanSharing")
+        check(!findChild(panel, "authorizeFirewallForQr").enabled)
+        check(!panel.actionOrder.includes(Actions.ACTIONS.qr))
+        check(!panel.actionEnabled(Actions.ACTIONS.copyLan, panel.currentServer))
+        var path = Quickshell.env("LOCALHOST_TEST_ARTIFACTS")
+        if (path) grabImage(panel).save(path + "/settings.png")
+        keyClick(Qt.Key_Escape)
+        tryCompare(panel, "showSettings", false)
+        settled()
+        var row = list.itemAtIndex(0)
+        check(findChild(panel, "cpuBar").visible && !findChild(panel, "memoryBar").visible)
+        check(findChild(row, "serverCpu").visible && !findChild(row, "serverMemory").visible)
+        check(!findChild(row, "cpuSparkline").visible && findChild(row, "memorySparkline").visible)
+        click("showSettings")
+        settled()
+        click("showCpuOverview")
+        click("showCpuValue")
+        click("showMemoryChart")
+        click("closeSettings")
+        settled()
+        check(!findChild(panel, "memoryOverview").visible)
+        check(!findChild(row, "serverCpu").visible && !findChild(row, "memorySparkline").visible)
+        click("showSettings")
+        settled()
+        click("resetSettings")
+        check(!findChild(panel, "resetSettings").enabled)
+        equal(panel.preferences.refreshIntervalSec, 2)
+        check(panel.groupByProject && panel.preferences.enableLanSharing)
+        keyClick(Qt.Key_Escape)
+        settled()
+        check(findChild(panel, "cpuBar").visible && findChild(panel, "memoryBar").visible)
+        check(findChild(panel, "cpuSparkline").visible && findChild(panel, "memorySparkline").visible)
+      }
+
+      function test_settings_keyboard_scroll_and_selection() {
+        panel.height = 290
+        panel.selectedIndex = 3
+        panel.focusNavigation()
+        tryCompare(panel.keyboardFocusTarget, "activeFocus", true)
+        keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        tryCompare(panel, "showSettings", true)
+        settled()
+        var view = findChild(panel, "settingsList")
+        keyClick(Qt.Key_Home)
+        keyClick(Qt.Key_Space)
+        check(!panel.preferences.showCountBadge)
+        for (var i = 0; i < 3; i++) keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Right)
+        keyClick(Qt.Key_Down)
+        keyClick(Qt.Key_Return)
+        check(!panel.preferences.showMemoryValue && panel.preferences.showCpuValue)
+        keyClick(Qt.Key_End)
+        check(view.contentY > 0)
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Up)
+        keyClick(Qt.Key_Left)
+        equal(panel.preferences.refreshIntervalSec, 1)
+        keyClick(Qt.Key_Left)
+        equal(panel.preferences.refreshIntervalSec, 1)
+        keyClick(Qt.Key_Delete)
+        keyClick(Qt.Key_Y)
+        equal(panel.pendingAction, "")
+        equal(copySpy.count, 0)
+        keyClick(Qt.Key_Escape)
+        equal(panel.selectedIndex, 3)
+        check(!panel.showSettings)
+      }
+
       function test_shortcut_reference_owns_keys_and_preserves_selection() {
         panel.focusNavigation()
         tryCompare(panel.keyboardFocusTarget, "activeFocus", true)
@@ -1408,7 +1496,7 @@ ShellRoot {
 
       function test_docker_icon_shows_compose_dependencies_through_fold_and_recovery() {
         panel.x = 180
-        panel.groupByProject = true
+        panel.preferencesRequested({ groupByProject: true })
         var web = ["frontend", "atlas-web-1", "web", "127.0.0.1:2999->80/tcp",
           "/work/atlas", "web", "atlas", "running", "Up 2 minutes", "redis:service_started:false", "False", "1"]
         var redis = ["cache", "atlas-redis-1", "redis", "", "/work/atlas", "redis", "atlas",
@@ -1447,11 +1535,11 @@ ShellRoot {
         tryCompare(tip, "visible", false)
         check(!findChild(list.itemAtIndex(2), "serverFrameworkIcon").showDependencies)
         check(!findChild(list.itemAtIndex(2), "composeProblemDot").visible)
-        panel.groupByProject = false
+        panel.preferencesRequested({ groupByProject: false })
         tryCompare(list, "count", 2)
         settled()
         check(findChild(list.itemAtIndex(0), "serverFrameworkIcon").visible)
-        panel.groupByProject = true
+        panel.preferencesRequested({ groupByProject: true })
         tryCompare(list, "count", 3)
         settled()
         header = findChild(list.itemAtIndex(0), "projectHeader")
@@ -1483,7 +1571,7 @@ ShellRoot {
       }
 
       function test_project_grouping_filtering_and_shared_actions() {
-        panel.groupByProject = true
+        panel.preferencesRequested({ groupByProject: true })
         var rows = fixtures(6)
         for (var i = 0; i < rows.length; i++) {
           rows[i].projectRoot = i % 2 ? "/work/console" : "/work/atlas"
@@ -1506,7 +1594,7 @@ ShellRoot {
         mouseClick(open, open.width / 2, open.height / 2)
         equal(openSpy.count, 1)
         equal(openSpy.signalArguments[0][0].serverId, "server-4")
-        panel.groupByProject = true
+        panel.preferencesRequested({ groupByProject: true })
         panel.query = "console"
         tryCompare(list, "count", 4)
         equal(panel.projectCount, 1)
@@ -1522,7 +1610,7 @@ ShellRoot {
           rows[i].projectRoot = ["/work/atlas", "/work/console", "/work/tools"][i % 3]
           rows[i].projectPath = "apps/" + rows[i].name
         }
-        panel.groupByProject = true
+        panel.preferencesRequested({ groupByProject: true })
         servers = rows
         panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", count + 3)
@@ -1778,7 +1866,7 @@ ShellRoot {
           ]
         }
         servers = [proxy]
-        panel.groupByProject = true
+        panel.preferencesRequested({ groupByProject: true })
         panel.servers = servers.map(Servers.normalizeServer)
         tryCompare(list, "count", 4)
         equal(panel.resultCount, 2)
@@ -2157,11 +2245,11 @@ ShellRoot {
       function test_project_fold_state_survives_flat_mode_and_scans() {
         groupedFixtures(9)
         panel.setProjectCollapsed("/work/atlas", true)
-        panel.groupByProject = false
+        panel.preferencesRequested({ groupByProject: false })
         tryCompare(list, "count", 9)
         equal(panel.selectedServer().serverId, "server-0")
         panel.selectedIndex = 3
-        panel.groupByProject = true
+        panel.preferencesRequested({ groupByProject: true })
         tryCompare(list, "count", 9)
         equal(panel.selectedProjectRoot, "/work/atlas")
         panel.panelActive = false
@@ -2481,6 +2569,17 @@ ShellRoot {
         check(service.servers.length > 0, "Docker failure preserves native results")
       }
 
+      function test_disabling_proxy_sites_keeps_direct_ports() {
+        var discovery = createTemporaryObject(discoveryComponent, tests, { source: "docker" })
+        discovery.readyContexts = [{ scheme: "http", context: { sites: [{ host: "web.localhost" }] } },
+          { scheme: "", context: { sites: [{ host: "proxy.localhost" }] } }]
+        discovery.siteCache = { old: { sites: {} } }
+        discovery.discoverProxySites = false
+        equal(discovery.readyContexts.length, 1)
+        equal(discovery.readyContexts[0].context.sites.length, 0)
+        equal(Object.keys(discovery.siteCache).length, 0)
+      }
+
       function test_resource_cadence_and_history_follow_samples() {
         var service = createTemporaryObject(serviceComponent, tests)
         equal(service.nativeResourceIntervalMs, 15000)
@@ -2503,6 +2602,15 @@ ShellRoot {
         equal(service.nativeResourceIntervalMs, 2000)
         equal(service.dockerResourceIntervalMs, 8000)
         equal(service.dockerDiscoveryIntervalSec, 5)
+        service.resourcesEnabled = false
+        equal(service.servers[0].memoryHistory.length, 0)
+        service.finishResourceSample("", false, 1)
+        equal(service.resourceWarning, "", "late results are ignored when sampling is off")
+        service.currentUid = 1000
+        service.sampleResources(true)
+        equal(service.lastNativeResourceScanMs, 0)
+        service.resourcesEnabled = true
+        check(service.lastNativeResourceScanMs > 0)
       }
 
       function test_independent_resource_results_preserve_identity_and_system_totals() {

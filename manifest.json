@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "emils.localhost",
   "name": "Localhost",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "author": "Emil Valdmanis",
   "license": "MIT",
   "description": "Discover local development servers, open them instantly, and send LAN-ready projects to your phone with a QR code.",
@@ -26,7 +26,16 @@
       "ignoredPorts": "",
       "alwaysIncludePorts": "",
       "lanInterface": "",
-      "authorizeFirewallForQr": true
+      "authorizeFirewallForQr": true,
+      "groupByProject": true,
+      "showCpuOverview": true,
+      "showMemoryOverview": true,
+      "showCpuValue": true,
+      "showMemoryValue": true,
+      "showCpuChart": true,
+      "showMemoryChart": true,
+      "discoverProxySites": true,
+      "enableLanSharing": true
     },
     "schema": [
       {
@@ -57,6 +66,69 @@
         "type": "boolean",
         "label": "Include Docker",
         "description": "Discover browser-ready ports published by running Docker and Compose services.",
+        "defaultValue": true
+      },
+      {
+        "key": "groupByProject",
+        "type": "boolean",
+        "label": "Group by project",
+        "description": "Show project headers and folding controls.",
+        "defaultValue": true
+      },
+      {
+        "key": "showCpuOverview",
+        "type": "boolean",
+        "label": "Show CPU overview",
+        "description": "Show server and system CPU usage above the list.",
+        "defaultValue": true
+      },
+      {
+        "key": "showMemoryOverview",
+        "type": "boolean",
+        "label": "Show RAM overview",
+        "description": "Show server and system RAM usage above the list.",
+        "defaultValue": true
+      },
+      {
+        "key": "showCpuValue",
+        "type": "boolean",
+        "label": "Show CPU per server",
+        "description": "Show the current CPU percentage in each row.",
+        "defaultValue": true
+      },
+      {
+        "key": "showMemoryValue",
+        "type": "boolean",
+        "label": "Show RAM per server",
+        "description": "Show the current RAM usage in each row.",
+        "defaultValue": true
+      },
+      {
+        "key": "showCpuChart",
+        "type": "boolean",
+        "label": "Show CPU charts",
+        "description": "Show CPU history in each server row.",
+        "defaultValue": true
+      },
+      {
+        "key": "showMemoryChart",
+        "type": "boolean",
+        "label": "Show RAM charts",
+        "description": "Show RAM history in each server row.",
+        "defaultValue": true
+      },
+      {
+        "key": "discoverProxySites",
+        "type": "boolean",
+        "label": "Discover proxy sites",
+        "description": "Look for local hostnames in Docker proxies. Requires Docker discovery.",
+        "defaultValue": true
+      },
+      {
+        "key": "enableLanSharing",
+        "type": "boolean",
+        "label": "Enable LAN sharing",
+        "description": "Offer LAN links and QR codes. Turning this off leaves existing firewall rules in place.",
         "defaultValue": true
       },
       {

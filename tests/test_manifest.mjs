@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { lstatSync, readFileSync, readdirSync } from "node:fs"
 import { join, normalize, resolve } from "node:path"
 import test from "node:test"
+import { loadQmlJs } from "./support/qml_js.mjs"
 import { fileURLToPath } from "node:url"
 
 const root = fileURLToPath(new URL("..", import.meta.url))
@@ -67,4 +68,18 @@ test("plugin folder contains no symlinks", () => {
   }
 
   inspect(root)
+})
+
+test("panel defaults match the host and reset leaves advanced settings alone", () => {
+  const preferences = loadQmlJs("Preferences.js")
+  const defaults = manifest.barWidget.defaults
+  const advanced = ["ignoredPorts", "alwaysIncludePorts", "lanInterface"]
+  assert.deepEqual(Object.keys(preferences.defaults).sort(), Object.keys(defaults).filter(key => !advanced.includes(key)).sort())
+  for (const [key, value] of Object.entries(preferences.defaults)) assert.equal(value, defaults[key])
+  const hidden = Object.fromEntries(Object.keys(defaults).filter(key => /^show(Cpu|Memory)/.test(key)).map(key => [key, false]))
+  assert.equal(Object.keys(hidden).length, 6)
+  assert.equal(preferences.needsResources(preferences.read(hidden)), false)
+  for (const key of Object.keys(hidden)) {
+    assert.equal(preferences.needsResources(preferences.read({ ...hidden, [key]: true })), true)
+  }
 })

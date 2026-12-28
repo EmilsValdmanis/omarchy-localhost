@@ -11,6 +11,8 @@ import "Sources.js" as Sources
 BorderSurface {
   id: root
   objectName: "memoryOverview"
+  required property bool showCpu
+  required property bool showMemory
   required property var cpuStats
   required property var memoryStats
   required property color foreground
@@ -108,8 +110,9 @@ BorderSurface {
       ResourceLabel { id: systemLabel; text: "System" }
     }
 
-    ResourceLabel { text: "CPU" }
+    ResourceLabel { visible: root.showCpu; text: "CPU" }
     ResourceValue {
+      visible: root.showCpu
       objectName: "trackedCpu"
       text: Resources.formatMachinePercent(root.cpuStats.serverPercent)
       description: root.cpuStats.systemPercent >= 0 && root.cpuStats.serverPercent > root.cpuStats.systemPercent
@@ -117,6 +120,7 @@ BorderSurface {
         : "Server share of total CPU capacity"
     }
     ResourceBar {
+      visible: root.showCpu
       objectName: "cpuBar"
       Layout.fillWidth: true
       foreground: root.foreground
@@ -124,18 +128,21 @@ BorderSurface {
       segments: root.cpuSegments()
     }
     ResourceValue {
+      visible: root.showCpu
       objectName: "systemCpu"
       text: Resources.formatMachinePercent(root.cpuStats.systemPercent)
       description: "CPU in use across all cores"
     }
 
-    ResourceLabel { text: "RAM" }
+    ResourceLabel { visible: root.showMemory; text: "RAM" }
     ResourceValue {
+      visible: root.showMemory
       objectName: "trackedMemory"
       text: root.memoryStats.measured ? Resources.formatMemory(root.memoryStats.serverBytes) : "—"
       description: "Server RAM usage"
     }
     ResourceBar {
+      visible: root.showMemory
       objectName: "memoryBar"
       Layout.fillWidth: true
       foreground: root.foreground
@@ -143,6 +150,7 @@ BorderSurface {
       segments: root.memorySegments()
     }
     ResourceValue {
+      visible: root.showMemory
       objectName: "totalMemory"
       text: Resources.formatMemory(root.memoryStats.totalBytes)
       description: "Total system RAM"
